@@ -81,10 +81,33 @@ test "simple calendar event markdown round-trip" {
         all_day: false,
         color: "#5f7282",
         recurrence: "none",
+        scope: "main",
         notes: "Depart YVR, arrive YYZ. Carry-on only.",
     }
     let md: str = serialize_event(ev)
     assert md.contains("type: event")
+    assert md.contains("scope: main")
+    let parsed: CalendarEvent = parse_event(md, "fallback")
+    assert parsed == ev
+}
+
+test "weekly-scoped recurring class event markdown round-trip" {
+    let ev: CalendarEvent = CalendarEvent {
+        id: "evt_class_cs301",
+        title: "CS 301 Lecture",
+        date: "2027-01-04",
+        end_date: "2027-01-04",
+        start_time: "10:00",
+        end_time: "11:30",
+        all_day: false,
+        color: "#4d7678",
+        recurrence: "weekly",
+        scope: "weekly",
+        notes: "Room 204",
+    }
+    let md: str = serialize_event(ev)
+    assert md.contains("scope: weekly")
+    assert md.contains("recurrence: weekly")
     let parsed: CalendarEvent = parse_event(md, "fallback")
     assert parsed == ev
 }

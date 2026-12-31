@@ -46,6 +46,12 @@
               </button>
             </li>
             <li>
+              <button type="button" class="nav-item" data-nav="weekly">
+                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 9.5h17M9 9.5v11M15 9.5v11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <span class="nav-label">Weekly</span>
+              </button>
+            </li>
+            <li>
               <button type="button" class="nav-item" data-nav="tasks">
                 <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 <span class="nav-label">Tasks</span>
@@ -143,10 +149,6 @@
                 </button>
               </div>
               <span class="cal-month-title" id="cal-period-label">December 2026</span>
-              <div class="view-tabs-inline" role="group" aria-label="Calendar view">
-                <button type="button" class="tab-pill is-active" data-cal-mode="month">Month</button>
-                <button type="button" class="tab-pill" data-cal-mode="week">Week</button>
-              </div>
             </div>
           </div>
 
@@ -165,6 +167,45 @@
                 </div>
               </div>
               <div class="day-pane-list" id="day-pane-list"></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- View: Weekly Schedule (Main events + Weekly-only classes & routines) -->
+        <section id="view-weekly" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1 id="weekly-heading" tabindex="-1">Weekly</h1>
+            </div>
+            <div class="cal-controls">
+              <div class="cal-nav-arrows">
+                <button type="button" class="icon-btn" id="weekly-prev" aria-label="Previous week">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button type="button" class="quiet-btn" id="weekly-today">This week</button>
+                <button type="button" class="icon-btn" id="weekly-next" aria-label="Next week">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+              <span class="cal-month-title" id="weekly-period-label">Dec 27 - Jan 2</span>
+            </div>
+          </div>
+
+          <div class="calendar-split">
+            <div class="calendar-surface" id="weekly-board"></div>
+
+            <aside class="day-pane" aria-label="Selected day weekly schedule">
+              <div class="day-pane-head">
+                <div>
+                  <h2 class="day-pane-title" id="weekly-day-pane-title">Wednesday, Dec 30</h2>
+                  <p class="day-pane-sub" id="weekly-day-pane-sub"></p>
+                </div>
+                <div class="day-pane-actions">
+                  <button type="button" class="quiet-btn" id="weekly-add-event">+ Weekly</button>
+                  <button type="button" class="quiet-btn" id="weekly-add-task">+ Task</button>
+                </div>
+              </div>
+              <div class="day-pane-list" id="weekly-day-pane-list"></div>
             </aside>
           </div>
         </section>
@@ -360,6 +401,10 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 3v3M16 3v3M3.5 9.5h17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <span>Calendar</span>
         </button>
+        <button type="button" class="tabbar-btn" data-nav="weekly">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 9.5h17M9 9.5v11M15 9.5v11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>Weekly</span>
+        </button>
         <button type="button" class="tabbar-btn" data-nav="tasks">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Tasks</span>
@@ -514,7 +559,7 @@
         All day
       </label>
 
-      <div class="field-grid-3" id="event-time-row">
+      <div class="field-grid-2" id="event-time-row">
         <div class="field">
           <label for="event-start-time">Start</label>
           <input type="time" id="event-start-time" name="start_time">
@@ -523,14 +568,26 @@
           <label for="event-end-time">End</label>
           <input type="time" id="event-end-time" name="end_time">
         </div>
+      </div>
+
+      <div class="field-grid-2">
         <div class="field">
           <label for="event-recurrence">Repeat</label>
           <select id="event-recurrence" name="recurrence">
             <option value="none">None</option>
             <option value="daily">Daily</option>
+            <option value="weekdays">Weekdays</option>
             <option value="weekly">Weekly</option>
+            <option value="biweekly">Biweekly</option>
             <option value="monthly">Monthly</option>
             <option value="yearly">Yearly</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="event-scope">Calendar</label>
+          <select id="event-scope" name="scope">
+            <option value="main">Main &amp; Weekly</option>
+            <option value="weekly">Weekly only</option>
           </select>
         </div>
       </div>

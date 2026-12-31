@@ -709,6 +709,8 @@ pub fn serialize_event(ev: CalendarEvent) -> str {
     out.push_str(yaml_escape(if ev.color.is_empty() { "#5c7461" } else { ev.color }))
     out.push_str("\nrecurrence: ")
     out.push_str(yaml_escape(if ev.recurrence.is_empty() { "none" } else { ev.recurrence }))
+    out.push_str("\nscope: ")
+    out.push_str(yaml_escape(if ev.scope.is_empty() { "main" } else { ev.scope }))
     out.push_str("\n---\n\n")
     if !ev.notes.trim().is_empty() {
         out.push_str(ev.notes.trim())
@@ -733,6 +735,7 @@ pub fn parse_event(md: str, fallback_id: str) -> CalendarEvent {
         all_day: fm_bool(split.fields, "all_day", false),
         color: fm_str(split.fields, "color", "#5c7461"),
         recurrence: fm_str(split.fields, "recurrence", "none"),
+        scope: fm_str(split.fields, "scope", "main"),
         notes: split.body.trim(),
     }
 }

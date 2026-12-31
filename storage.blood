@@ -531,6 +531,7 @@ pub fn create_event(cfg: AppConfig, draft: EventDraft) -> CalendarEvent needs { 
         all_day: draft.all_day,
         color: if draft.color.trim().is_empty() { "#5c7461" } else { draft.color.trim() },
         recurrence: if draft.recurrence.trim().is_empty() { "none" } else { draft.recurrence.trim() },
+        scope: if draft.scope.trim() == "weekly" { "weekly" } else { "main" },
         notes: draft.notes.clone(),
     }
     save_event(cfg, ev)?
@@ -554,6 +555,7 @@ pub fn update_event(cfg: AppConfig, event_id: str, draft: EventDraft) -> Calenda
         all_day: draft.all_day,
         color: if draft.color.trim().is_empty() { "#5c7461" } else { draft.color.trim() },
         recurrence: if draft.recurrence.trim().is_empty() { "none" } else { draft.recurrence.trim() },
+        scope: if draft.scope.trim() == "weekly" { "weekly" } else { "main" },
         notes: draft.notes.clone(),
     }
     save_event(cfg, ev)?

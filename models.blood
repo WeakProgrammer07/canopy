@@ -53,6 +53,7 @@ pub struct CalendarEvent {
     pub all_day: bool = false,
     pub color: str = "#5c7461",
     pub recurrence: str = "none",
+    pub scope: str = "main",
     pub notes: str = "",
 }
 
@@ -204,6 +205,7 @@ pub struct EventDraft {
     pub all_day: bool = false,
     pub color: str = "#5c7461",
     pub recurrence: str = "none",
+    pub scope: str = "main",
     pub notes: str = "",
 }
 
