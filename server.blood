@@ -1,0 +1,546 @@
+namespace canopy
+
+pub struct ServerState {
+    pub config_path: str,
+    pub web_dir: str,
+    pub config: AppConfig,
+    pub sync: SyncRecord,
+}
+
+pub service StateStore {
+    fn get_config() -> AppConfig
+    fn get_config_path() -> str
+    fn get_web_dir() -> str
+    fn get_sync() -> SyncRecord
+    fn set_config(move cfg: AppConfig)
+    fn set_sync(move rec: SyncRecord)
+}
+
+pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>): StateStore {
+    fn get_config() -> AppConfig {
+        std.sync.Shared.with_mutex(state, { mut s => s.config.clone() })
+    }
+    fn get_config_path() -> str {
+        std.sync.Shared.with_mutex(state, { mut s => s.config_path.clone() })
+    }
+    fn get_web_dir() -> str {
+        std.sync.Shared.with_mutex(state, { mut s => s.web_dir.clone() })
+    }
+    fn get_sync() -> SyncRecord {
+        std.sync.Shared.with_mutex(state, { mut s => s.sync.clone() })
+    }
+    fn set_config(move cfg: AppConfig) {
+        std.sync.Shared.with_mutex(state, { mut s => s.config = move cfg })
+    }
+    fn set_sync(move rec: SyncRecord) {
+        std.sync.Shared.with_mutex(state, { mut s => s.sync = move rec })
+    }
+}
+
+priv fn serve_static_file(web_dir: str, rel_name: str, content_type: str) -> http.Response needs { std.sys.Fs } {
+    let full: str = std.path.join(web_dir, rel_name)
+    let res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(full)
+    match res {
+        .Ok(bytes) => {
+            let r: http.Response = http.Response.bytes(200u16, move bytes)
+            let r2: http.Response = r.with_content_type(content_type)
+            r2.with_header("Cache-Control", "no-cache")
+        },
+        .Err(_) => http.Response.text(404u16, "Static asset not found: $rel_name\n"),
+    }
+}
+
+priv fn io_err_response(e: std.sys.IoError) -> http.Response {
+    http.Response.error_json(500u16, "io_error", "${std.sys.IoKind.message(e.kind)}: ${e.path}")
+}
+
+priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let cfg: AppConfig = StateStore.get_config()
+    let sync: SyncRecord = StateStore.get_sync()
+    let tasks: Vec<TaskItem> = load_all_tasks(cfg)
+    let lists: Vec<CustomList> = load_all_lists(cfg)
+    let events: Vec<CalendarEvent> = load_all_events(cfg)
+    let pomo: PomodoroFileData = load_pomodoro_file(cfg)
+    let gstatus: GitStatus = inspect_git_status(cfg, sync)
+    WorkspaceSnapshot {
+        config: cfg,
+        tasks: move tasks,
+        lists: move lists,
+        events: move events,
+        pomodoro_config: pomo.config,
+        pomodoro_sessions: move pomo.sessions,
+        git_status: gstatus,
+        server_date: today_iso_date(),
+    }
+}
+
+pub fn perform_sync_and_record(custom_msg: str) -> GitActionResponse needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let cfg: AppConfig = StateStore.get_config()
+    let res: GitCmdResult = git_sync_full(cfg, custom_msg)
+    let msg: str = if res.ok {
+        if res.stdout.is_empty() { "Synced successfully." } else { res.stdout.clone() }
+    } else {
+        if res.stderr.is_empty() { "Git sync failed." } else { res.stderr.clone() }
+    }
+    let rec: SyncRecord = SyncRecord {
+        last_sync_at: now_local_stamp(),
+        last_sync_ms: now_wall_ms(),
+        last_sync_ok: res.ok,
+        last_sync_message: msg.clone(),
+    }
+    StateStore.set_sync(rec.clone())
+    let gstatus: GitStatus = inspect_git_status(cfg, rec)
+    GitActionResponse {
+        ok: res.ok,
+        message: msg,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        git_status: gstatus,
+    }
+}
+
+pub fn maybe_auto_sync_tick() needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let cfg: AppConfig = StateStore.get_config()
+    if cfg.auto_sync_minutes == 0u64 {
+        return
+    }
+    let sync: SyncRecord = StateStore.get_sync()
+    let now_ms: u64 = now_wall_ms()
+    let interval_ms: u64 = cfg.auto_sync_minutes * 60_000u64
+    if sync.last_sync_ms > 0u64 && now_ms >= sync.last_sync_ms && (now_ms - sync.last_sync_ms) < interval_ms {
+        return
+    }
+    let status: GitStatus = inspect_git_status(cfg, sync)
+    if !status.is_git_repo || status.has_conflicts {
+        return
+    }
+    if status.dirty_count == 0u64 && !status.has_remote {
+        let next_rec: SyncRecord = SyncRecord {
+            last_sync_at: sync.last_sync_at,
+            last_sync_ms: now_ms,
+            last_sync_ok: sync.last_sync_ok,
+            last_sync_message: sync.last_sync_message,
+        }
+        StateStore.set_sync(move next_rec)
+        return
+    }
+    let res: GitActionResponse = perform_sync_and_record("")
+    if !res.ok {
+        std.sys.Stdio.eprintln("[canopy auto-sync] warning: ${res.message}")
+    }
+}
+
+pub layer TasksHttpApp: http.App needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        // Static UI routes
+        b.add(http.Method.Get, "/", 1u32)?
+        b.add(http.Method.Get, "/index.html", 5u32)?
+        b.add(http.Method.Get, "/styles.css", 2u32)?
+        b.add(http.Method.Get, "/app.js", 3u32)?
+        b.add(http.Method.Get, "/favicon.svg", 4u32)?
+
+        // Workspace state & config
+        b.add(http.Method.Get, "/api/state", 10u32)?
+        b.add(http.Method.Get, "/api/config", 11u32)?
+        b.add(http.Method.Put, "/api/config", 12u32)?
+
+        // Custom Lists & their checklist items
+        b.add(http.Method.Post, "/api/lists", 20u32)?
+        b.add(http.Method.Put, "/api/lists/{id}", 21u32)?
+        b.add(http.Method.Delete, "/api/lists/{id}", 22u32)?
+        b.add(http.Method.Post, "/api/lists/{id}/items", 23u32)?
+        b.add(http.Method.Put, "/api/lists/{id}/items/{item_id}", 24u32)?
+        b.add(http.Method.Delete, "/api/lists/{id}/items/{item_id}", 25u32)?
+        b.add(http.Method.Post, "/api/lists/{id}/clear-done", 26u32)?
+
+        // Tasks (tasks.md)
+        b.add(http.Method.Post, "/api/tasks", 30u32)?
+        b.add(http.Method.Put, "/api/tasks/{id}", 31u32)?
+        b.add(http.Method.Delete, "/api/tasks/{id}", 32u32)?
+        b.add(http.Method.Post, "/api/tasks/{id}/toggle", 33u32)?
+
+        // Calendar events
+        b.add(http.Method.Post, "/api/events", 40u32)?
+        b.add(http.Method.Put, "/api/events/{id}", 41u32)?
+        b.add(http.Method.Delete, "/api/events/{id}", 42u32)?
+
+        // Pomodoro
+        b.add(http.Method.Put, "/api/pomodoro/config", 50u32)?
+        b.add(http.Method.Post, "/api/pomodoro/sessions", 51u32)?
+        b.add(http.Method.Delete, "/api/pomodoro/sessions/{id}", 52u32)?
+
+        // Git sync
+        b.add(http.Method.Get, "/api/git/status", 60u32)?
+        b.add(http.Method.Post, "/api/git/sync", 61u32)?
+        b.add(http.Method.Post, "/api/git/pull", 62u32)?
+        b.add(http.Method.Post, "/api/git/push", 63u32)?
+        b.add(http.Method.Post, "/api/git/init", 64u32)?
+        b.add(http.Method.Post, "/api/git/remote", 65u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let cfg: AppConfig = StateStore.get_config()
+        let web_dir: str = StateStore.get_web_dir()
+
+        match req.route_id() {
+            1u32 | 5u32 => serve_static_file(web_dir, "index.html", "text/html; charset=utf-8"),
+            2u32 => serve_static_file(web_dir, "styles.css", "text/css; charset=utf-8"),
+            3u32 => serve_static_file(web_dir, "app.js", "application/javascript; charset=utf-8"),
+            4u32 => serve_static_file(web_dir, "favicon.svg", "image/svg+xml"),
+
+            10u32 => {
+                let snap: WorkspaceSnapshot = build_snapshot()
+                http.Response.json(200u16, snap)
+            },
+            11u32 => http.Response.json(200u16, cfg),
+            12u32 => {
+                let body: ConfigUpdateRequest = try { req.json<ConfigUpdateRequest>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                let new_repo: str = if body.repo_path.trim().is_empty() {
+                    cfg.repo_path.clone()
+                } else {
+                    body.repo_path.trim()
+                }
+                let next_cfg: AppConfig = AppConfig {
+                    repo_path: new_repo,
+                    subfolder: sanitize_subfolder(body.subfolder),
+                    auto_sync_minutes: body.auto_sync_minutes,
+                    commit_message_prefix: if body.commit_message_prefix.trim().is_empty() {
+                        "vault backup"
+                    } else {
+                        body.commit_message_prefix.trim()
+                    },
+                    pull_before_push: body.pull_before_push,
+                }
+
+                let mk_res: Result<(), std.sys.IoError> = try ensure_vault_dirs(next_cfg)
+                if mk_res is .Err(e) {
+                    return io_err_response(e)
+                }
+
+                if body.init_if_missing {
+                    let check: GitCmdResult = run_git(next_cfg.repo_path, ["rev-parse", "--is-inside-work-tree"], 5u64)
+                    if !check.ok || check.stdout != "true" {
+                        let _init_res: GitCmdResult = git_init_repo(next_cfg)
+                    }
+                }
+                if !body.remote_url.trim().is_empty() {
+                    let _rem_res: GitCmdResult = git_set_remote(next_cfg, body.remote_url.trim())
+                }
+
+                let _seed_res: Result<(), std.sys.IoError> = try seed_vault_if_empty(next_cfg)
+                let cfg_path: str = StateStore.get_config_path()
+                let save_res: Result<(), std.sys.IoError> = try save_app_config(cfg_path, next_cfg)
+                if save_res is .Err(e) {
+                    return io_err_response(e)
+                }
+                StateStore.set_config(move next_cfg)
+                let snap: WorkspaceSnapshot = build_snapshot()
+                http.Response.json(200u16, snap)
+            },
+
+            // Custom Lists
+            20u32 => {
+                let draft: CustomListDraft = try { req.json<CustomListDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                let created: Result<CustomList, std.sys.IoError> = try create_custom_list(cfg, draft)
+                match created {
+                    .Ok(list) => http.Response.json(201u16, list),
+                    .Err(e) => io_err_response(e),
+                }
+            },
+            21u32 => {
+                let lid: str = req.param(0u64) ?? ""
+                let draft: CustomListDraft = try { req.json<CustomListDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                try {
+                    let updated: CustomList = update_custom_list(cfg, lid, draft)?
+                    http.Response.json(200u16, updated)
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "List not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to update list"),
+                }
+            },
+            22u32 => {
+                let lid: str = req.param(0u64) ?? ""
+                try {
+                    delete_custom_list(cfg, lid)?
+                    http.Response.json(200u16, OkResponse { ok: true, id: lid })
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "List not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to delete list"),
+                }
+            },
+            23u32 => {
+                let lid: str = req.param(0u64) ?? ""
+                let draft: CustomListItemDraft = try { req.json<CustomListItemDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                try {
+                    let created: CustomListItem = add_custom_list_item(cfg, lid, draft)?
+                    http.Response.json(201u16, created)
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "List not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to add list item"),
+                }
+            },
+            24u32 => {
+                let lid: str = req.param(0u64) ?? ""
+                let iid: str = req.param(1u64) ?? ""
+                let draft: CustomListItemDraft = try { req.json<CustomListItemDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                try {
+                    let updated: CustomListItem = update_custom_list_item(cfg, lid, iid, draft)?
+                    http.Response.json(200u16, updated)
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "List item not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to update list item"),
+                }
+            },
+            25u32 => {
+                let lid: str = req.param(0u64) ?? ""
+                let iid: str = req.param(1u64) ?? ""
+                try {
+                    delete_custom_list_item(cfg, lid, iid)?
+                    http.Response.json(200u16, OkResponse { ok: true, id: iid })
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "List item not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to delete list item"),
+                }
+            },
+            26u32 => {
+                let lid: str = req.param(0u64) ?? ""
+                try {
+                    let cleared: CustomList = clear_done_custom_list_items(cfg, lid)?
+                    http.Response.json(200u16, cleared)
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "List not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to clear items"),
+                }
+            },
+
+            // Tasks
+            30u32 => {
+                let draft: TaskDraft = try { req.json<TaskDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                let created: Result<TaskItem, std.sys.IoError> = try create_task(cfg, draft)
+                match created {
+                    .Ok(task) => http.Response.json(201u16, task),
+                    .Err(e) => io_err_response(e),
+                }
+            },
+            31u32 => {
+                let tid: str = req.param(0u64) ?? ""
+                let draft: TaskDraft = try { req.json<TaskDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                try {
+                    let updated: TaskItem = update_task(cfg, tid, draft)?
+                    http.Response.json(200u16, updated)
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "Task not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to update task"),
+                }
+            },
+            32u32 => {
+                let tid: str = req.param(0u64) ?? ""
+                try {
+                    delete_task(cfg, tid)?
+                    http.Response.json(200u16, OkResponse { ok: true, id: tid })
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "Task not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to delete task"),
+                }
+            },
+            33u32 => {
+                let tid: str = req.param(0u64) ?? ""
+                try {
+                    let toggled: TaskItem = toggle_task(cfg, tid)?
+                    http.Response.json(200u16, toggled)
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "Task not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to toggle task"),
+                }
+            },
+
+            // Calendar Events
+            40u32 => {
+                let draft: EventDraft = try { req.json<EventDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                let created: Result<CalendarEvent, std.sys.IoError> = try create_event(cfg, draft)
+                match created {
+                    .Ok(ev) => http.Response.json(201u16, ev),
+                    .Err(e) => io_err_response(e),
+                }
+            },
+            41u32 => {
+                let eid: str = req.param(0u64) ?? ""
+                let draft: EventDraft = try { req.json<EventDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                try {
+                    let updated: CalendarEvent = update_event(cfg, eid, draft)?
+                    http.Response.json(200u16, updated)
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "Event not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to update event"),
+                }
+            },
+            42u32 => {
+                let eid: str = req.param(0u64) ?? ""
+                try {
+                    delete_event(cfg, eid)?
+                    http.Response.json(200u16, OkResponse { ok: true, id: eid })
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "Event not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to delete event"),
+                }
+            },
+
+            // Pomodoro
+            50u32 => {
+                let pcfg: PomodoroConfig = try { req.json<PomodoroConfig>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                let saved: Result<PomodoroConfig, std.sys.IoError> = try update_pomodoro_config(cfg, pcfg)
+                match saved {
+                    .Ok(c) => http.Response.json(200u16, c),
+                    .Err(e) => io_err_response(e),
+                }
+            },
+            51u32 => {
+                let draft: PomodoroSessionDraft = try { req.json<PomodoroSessionDraft>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                let rec: Result<PomodoroSession, std.sys.IoError> = try record_pomodoro_session(cfg, draft)
+                match rec {
+                    .Ok(s) => http.Response.json(201u16, s),
+                    .Err(e) => io_err_response(e),
+                }
+            },
+            52u32 => {
+                let sid: str = req.param(0u64) ?? ""
+                try {
+                    delete_pomodoro_session(cfg, sid)?
+                    http.Response.json(200u16, OkResponse { ok: true, id: sid })
+                } catch {
+                    std.NotFound { .. } => http.Response.error_json(404u16, "not_found", "Session not found"),
+                    std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to delete session"),
+                }
+            },
+
+            // Git sync
+            60u32 => {
+                let gstatus: GitStatus = inspect_git_status(cfg, StateStore.get_sync())
+                http.Response.json(200u16, gstatus)
+            },
+            61u32 => {
+                let msg: str = ""
+                if req.body_bytes().len() > 0u64 {
+                    let parsed: Result<GitSyncRequest, http.Answered> = try req.json<GitSyncRequest>()
+                    if parsed is .Ok(body) {
+                        msg = body.message
+                    }
+                }
+                let resp: GitActionResponse = perform_sync_and_record(msg)
+                let code: u16 = if resp.ok { 200u16 } else { 409u16 }
+                http.Response.json(code, resp)
+            },
+            62u32 => {
+                let res: GitCmdResult = git_pull(cfg)
+                let msg: str = if res.ok {
+                    if res.stdout.is_empty() { "Already up to date." } else { res.stdout.clone() }
+                } else {
+                    if res.stderr.is_empty() { "Pull failed." } else { res.stderr.clone() }
+                }
+                let rec: SyncRecord = SyncRecord {
+                    last_sync_at: now_local_stamp(),
+                    last_sync_ms: now_wall_ms(),
+                    last_sync_ok: res.ok,
+                    last_sync_message: msg.clone(),
+                }
+                StateStore.set_sync(rec.clone())
+                let gstatus: GitStatus = inspect_git_status(cfg, rec)
+                let code: u16 = if res.ok { 200u16 } else { 409u16 }
+                http.Response.json(code, GitActionResponse {
+                    ok: res.ok,
+                    message: msg,
+                    stdout: res.stdout,
+                    stderr: res.stderr,
+                    git_status: gstatus,
+                })
+            },
+            63u32 => {
+                let c_res: GitCmdResult = git_commit_changes(cfg, "")
+                let res: GitCmdResult = if c_res.ok { git_push(cfg) } else { c_res }
+                let msg: str = if res.ok {
+                    if res.stdout.is_empty() { "Pushed to remote." } else { res.stdout.clone() }
+                } else {
+                    if res.stderr.is_empty() { "Push failed." } else { res.stderr.clone() }
+                }
+                let rec: SyncRecord = SyncRecord {
+                    last_sync_at: now_local_stamp(),
+                    last_sync_ms: now_wall_ms(),
+                    last_sync_ok: res.ok,
+                    last_sync_message: msg.clone(),
+                }
+                StateStore.set_sync(rec.clone())
+                let gstatus: GitStatus = inspect_git_status(cfg, rec)
+                let code: u16 = if res.ok { 200u16 } else { 409u16 }
+                http.Response.json(code, GitActionResponse {
+                    ok: res.ok,
+                    message: msg,
+                    stdout: res.stdout,
+                    stderr: res.stderr,
+                    git_status: gstatus,
+                })
+            },
+            64u32 => {
+                let res: GitCmdResult = git_init_repo(cfg)
+                let msg: str = if res.ok { "Initialized Git repository." } else { res.stderr.clone() }
+                let rec: SyncRecord = SyncRecord {
+                    last_sync_at: now_local_stamp(),
+                    last_sync_ms: now_wall_ms(),
+                    last_sync_ok: res.ok,
+                    last_sync_message: msg.clone(),
+                }
+                StateStore.set_sync(rec.clone())
+                let gstatus: GitStatus = inspect_git_status(cfg, rec)
+                let code: u16 = if res.ok { 200u16 } else { 500u16 }
+                http.Response.json(code, GitActionResponse {
+                    ok: res.ok,
+                    message: msg,
+                    stdout: res.stdout,
+                    stderr: res.stderr,
+                    git_status: gstatus,
+                })
+            },
+            65u32 => {
+                let body: GitRemoteRequest = try { req.json<GitRemoteRequest>()? } catch {
+                    http.Answered { answer } => return answer,
+                }
+                let res: GitCmdResult = git_set_remote(cfg, body.remote_url)
+                let msg: str = if res.ok { "Updated remote 'origin'." } else { res.stderr.clone() }
+                let gstatus: GitStatus = inspect_git_status(cfg, StateStore.get_sync())
+                let code: u16 = if res.ok { 200u16 } else { 400u16 }
+                http.Response.json(code, GitActionResponse {
+                    ok: res.ok,
+                    message: msg,
+                    stdout: res.stdout,
+                    stderr: res.stderr,
+                    git_status: gstatus,
+                })
+            },
+            _ => http.Response.error_json(404u16, "not_found", "Unknown route"),
+        }
+    }
+}

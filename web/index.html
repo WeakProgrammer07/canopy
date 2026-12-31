@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('color-scheme') ?? 'light dark';
+    } catch (_) {}
+  </script>
+  <title>Calendar — Canopy</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a href="#page-main" class="skip-link visually-hidden">Skip to content</a>
+
+  <div class="app-shell" id="app-shell">
+    <!-- Desktop Notion-style Sidebar -->
+    <aside class="sidebar" id="desktop-sidebar" aria-label="Workspace navigation">
+      <div class="sidebar-inner" id="sidebar-content-host">
+        <!-- Populated and kept in sync for desktop sidebar & mobile/iPad drawer -->
+        <div class="sidebar-top">
+          <div class="workspace-mark">
+            <svg class="logo-svg" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
+              <path d="M18.5 5.5C12.5 5.5 7.5 9.8 7.5 16c0 .8.1 1.5.2 2.2.7.1 1.5.2 2.3.2 6.2 0 10.5-4.8 10.5-11 0-.7-.1-1.3-.2-1.9h-1.8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M7.5 18.5c2.6-3.1 5.6-5.7 9.4-7.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <span class="workspace-name">Canopy</span>
+          </div>
+          <button type="button" class="icon-btn sidebar-collapse-btn" id="btn-collapse-sidebar" aria-label="Collapse sidebar">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 4v16" stroke="currentColor" stroke-width="1.6"/></svg>
+          </button>
+        </div>
+
+        <nav class="nav-group" aria-label="Primary">
+          <ul class="nav-list" role="list">
+            <li>
+              <button type="button" class="nav-item is-active" data-nav="calendar">
+                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 3v3M16 3v3M3.5 9.5h17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                <span class="nav-label">Calendar</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-nav="tasks">
+                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span class="nav-label">Tasks</span>
+                <span class="nav-meta" id="count-tasks">0</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-nav="timer">
+                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.2V13l2.6 1.6M9.5 3.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                <span class="nav-label">Timer</span>
+                <span class="nav-meta" id="count-timer"></span>
+              </button>
+            </li>
+          </ul>
+        </nav>
+
+        <div class="sidebar-divider"></div>
+
+        <div class="lists-section-head">
+          <span class="sidebar-heading" id="lists-heading">Lists</span>
+          <button type="button" class="icon-btn" id="btn-new-list" aria-label="New list">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+
+        <nav class="lists-scroll" aria-labelledby="lists-heading">
+          <ul class="nav-list" id="sidebar-lists" role="list"></ul>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="sync-row">
+            <div class="sync-info">
+              <span class="sync-dot" id="git-dot" aria-hidden="true"></span>
+              <span class="sync-branch" id="git-branch-label">main</span>
+              <span class="sync-state" id="git-dirty-label">Synced</span>
+            </div>
+            <button type="button" class="quiet-btn" id="btn-git-sync">Sync</button>
+          </div>
+          <div class="sync-sub" id="git-sub-label">Local vault</div>
+          <div class="footer-links">
+            <button type="button" class="footer-link-btn" id="btn-git-pull">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M12 4v12m0 0l-4-4m4 4l4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Pull</span>
+            </button>
+            <button type="button" class="footer-link-btn" id="btn-open-settings">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+              <span>Settings</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Page Column -->
+    <div class="page-col">
+      <header class="page-topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn menu-trigger" id="btn-menu-trigger" aria-label="Open sidebar" aria-expanded="false" aria-controls="mobile-drawer">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
+          <span class="breadcrumb-title" id="topbar-crumb">Calendar</span>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" class="timer-pill" id="mini-timer-pill" hidden>
+            <span class="timer-pill-dot" aria-hidden="true"></span>
+            <span id="mini-timer-text">25:00</span>
+          </button>
+
+          <search class="search-box">
+            <label for="global-search" class="visually-hidden">Search</label>
+            <svg class="search-svg" aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 16l4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <input type="search" id="global-search" placeholder="Search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </search>
+
+          <button type="button" class="btn btn-primary btn-sm" id="btn-primary-add">New</button>
+        </div>
+      </header>
+
+      <main class="page-main" id="page-main" tabindex="-1">
+        <!-- View: Calendar -->
+        <section id="view-calendar" class="view-section">
+          <div class="page-head">
+            <div>
+              <h1 id="main-heading" tabindex="-1">Calendar</h1>
+            </div>
+            <div class="cal-controls">
+              <div class="cal-nav-arrows">
+                <button type="button" class="icon-btn" id="cal-prev" aria-label="Previous">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button type="button" class="quiet-btn" id="cal-today">Today</button>
+                <button type="button" class="icon-btn" id="cal-next" aria-label="Next">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+              <span class="cal-month-title" id="cal-period-label">December 2026</span>
+              <div class="view-tabs-inline" role="group" aria-label="Calendar view">
+                <button type="button" class="tab-pill is-active" data-cal-mode="month">Month</button>
+                <button type="button" class="tab-pill" data-cal-mode="week">Week</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="calendar-split">
+            <div class="calendar-surface" id="calendar-board"></div>
+
+            <aside class="day-pane" aria-label="Selected day schedule">
+              <div class="day-pane-head">
+                <div>
+                  <h2 class="day-pane-title" id="day-pane-title">Wednesday, Dec 30</h2>
+                  <p class="day-pane-sub" id="day-pane-sub"></p>
+                </div>
+                <div class="day-pane-actions">
+                  <button type="button" class="quiet-btn" id="day-add-event">+ Event</button>
+                  <button type="button" class="quiet-btn" id="day-add-task">+ Task</button>
+                </div>
+              </div>
+              <div class="day-pane-list" id="day-pane-list"></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- View: Tasks (tasks.md) -->
+        <section id="view-tasks" class="view-section" hidden>
+          <div class="page-head">
+            <div class="tasks-head-left">
+              <h1 id="tasks-heading" tabindex="-1">Tasks</h1>
+              <span class="page-path">tasks.md</span>
+            </div>
+          </div>
+
+          <div class="tasks-subbar">
+            <div class="underline-tabs" id="tasks-scope-tabs" role="group" aria-label="Task scope">
+              <button type="button" class="utab is-active" data-task-scope="all">All</button>
+              <button type="button" class="utab" data-task-scope="today">Today</button>
+              <button type="button" class="utab" data-task-scope="upcoming">Upcoming</button>
+              <button type="button" class="utab" data-task-scope="completed">Completed</button>
+            </div>
+
+            <div class="tasks-filters">
+              <label for="filter-priority" class="visually-hidden">Priority filter</label>
+              <select id="filter-priority" class="quiet-select">
+                <option value="all">All priorities</option>
+                <option value="urgent">Urgent</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+
+              <label for="sort-tasks" class="visually-hidden">Sort order</label>
+              <select id="sort-tasks" class="quiet-select">
+                <option value="due">Due date</option>
+                <option value="priority">Priority</option>
+                <option value="title">Name</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="tag-strip" id="tag-strip" hidden></div>
+
+          <form id="quick-add-form" class="quick-add-row" aria-label="Add a task">
+            <label for="quick-add-title" class="visually-hidden">Task title</label>
+            <input type="text" id="quick-add-title" name="title" class="quick-add-title" placeholder="Add a task... (type #tag to label)" required>
+            <div class="quick-add-extras">
+              <label for="quick-add-date" class="visually-hidden">Due date</label>
+              <input type="date" id="quick-add-date" name="due_date" class="quiet-input">
+              <label for="quick-add-priority" class="visually-hidden">Priority</label>
+              <select id="quick-add-priority" name="priority" class="quiet-select">
+                <option value="none">Priority</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+              </select>
+              <label for="quick-add-recurrence" class="visually-hidden">Repeat</label>
+              <select id="quick-add-recurrence" name="recurrence" class="quiet-select">
+                <option value="none">No repeat</option>
+                <option value="daily">Daily</option>
+                <option value="weekdays">Weekdays</option>
+                <option value="weekly">Weekly</option>
+                <option value="biweekly">Biweekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly</option>
+              </select>
+              <button type="submit" class="btn btn-primary btn-sm">Add</button>
+            </div>
+          </form>
+
+          <div class="task-rows" id="task-rows"></div>
+        </section>
+
+        <!-- View: Custom List (uncluttered checklist, separate from Tasks) -->
+        <section id="view-list" class="view-section" hidden>
+          <div class="page-head">
+            <div class="list-head-left">
+              <div class="list-title-row">
+                <span class="list-title-dot" id="custom-list-dot" aria-hidden="true"></span>
+                <h1 id="custom-list-heading" tabindex="-1">List</h1>
+              </div>
+              <p class="list-description" id="custom-list-desc" hidden></p>
+            </div>
+            <div class="list-head-actions">
+              <span class="list-progress-text" id="custom-list-progress"></span>
+              <button type="button" class="quiet-btn" id="btn-clear-done-items" hidden>Clear checked</button>
+              <button type="button" class="quiet-btn" id="btn-edit-list">Edit list</button>
+              <button type="button" class="btn btn-danger-quiet btn-sm" id="btn-delete-current-list">Delete</button>
+            </div>
+          </div>
+
+          <form id="list-item-add-form" class="list-add-row" aria-label="Add list item">
+            <label for="list-item-input" class="visually-hidden">New item</label>
+            <input type="text" id="list-item-input" class="list-add-input" placeholder="Add an item..." required>
+            <label for="list-item-note-input" class="visually-hidden">Optional note</label>
+            <input type="text" id="list-item-note-input" class="list-add-note" placeholder="Optional note">
+            <button type="submit" class="btn btn-primary btn-sm">Add</button>
+          </form>
+
+          <div class="checklist-rows" id="custom-list-rows"></div>
+        </section>
+
+        <!-- View: Timer (Pomodoro) -->
+        <section id="view-timer" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1 id="timer-heading" tabindex="-1">Timer</h1>
+            </div>
+            <span class="page-path" id="timer-today-summary">0m today</span>
+          </div>
+
+          <div class="timer-grid">
+            <div class="timer-stage">
+              <div class="view-tabs-inline" role="tablist" aria-label="Timer mode">
+                <button type="button" role="tab" class="tab-pill is-active" aria-selected="true" data-pomo-mode="focus">Focus</button>
+                <button type="button" role="tab" class="tab-pill" aria-selected="false" data-pomo-mode="short_break">Short break</button>
+                <button type="button" role="tab" class="tab-pill" aria-selected="false" data-pomo-mode="long_break">Long break</button>
+              </div>
+
+              <div class="ring-container">
+                <svg class="ring-svg" viewBox="0 0 220 220" aria-hidden="true">
+                  <circle class="ring-track" cx="110" cy="110" r="98" />
+                  <circle class="ring-fill" id="pomo-ring-progress" cx="110" cy="110" r="98" />
+                </svg>
+                <div class="ring-center">
+                  <div class="timer-clock" id="pomo-digits">25:00</div>
+                  <div class="timer-sub" id="pomo-cycle-label">Session 1 of 4</div>
+                </div>
+              </div>
+
+              <div class="timer-task-picker">
+                <label for="pomo-task-select">Working on</label>
+                <select id="pomo-task-select" class="field-control">
+                  <option value="">No specific task</option>
+                </select>
+              </div>
+
+              <div class="timer-actions">
+                <button type="button" class="btn btn-primary" id="pomo-start-pause">Start</button>
+                <button type="button" class="btn btn-secondary" id="pomo-reset">Reset</button>
+                <button type="button" class="quiet-btn" id="pomo-complete-now">Log session</button>
+              </div>
+            </div>
+
+            <div class="timer-side">
+              <div class="panel-block">
+                <div class="panel-block-head">
+                  <h2>Recent sessions</h2>
+                  <span class="mono-muted">pomodoro/sessions.md</span>
+                </div>
+                <ul class="session-list" id="pomo-session-list" role="list"></ul>
+              </div>
+
+              <details class="panel-block" id="pomo-prefs-details">
+                <summary class="panel-summary">
+                  <span>Timer preferences</span>
+                  <svg class="summary-chevron" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </summary>
+                <form id="pomo-config-form" class="prefs-form">
+                  <div class="field-grid-2">
+                    <div class="field">
+                      <label for="pomo-work-mins">Focus (min)</label>
+                      <input type="number" id="pomo-work-mins" min="1" max="120" value="25" required>
+                    </div>
+                    <div class="field">
+                      <label for="pomo-short-mins">Short break (min)</label>
+                      <input type="number" id="pomo-short-mins" min="1" max="60" value="5" required>
+                    </div>
+                    <div class="field">
+                      <label for="pomo-long-mins">Long break (min)</label>
+                      <input type="number" id="pomo-long-mins" min="1" max="90" value="15" required>
+                    </div>
+                    <div class="field">
+                      <label for="pomo-cycle-count">Long break every</label>
+                      <input type="number" id="pomo-cycle-count" min="1" max="12" value="4" required>
+                    </div>
+                  </div>
+                  <label class="check-row"><input type="checkbox" id="pomo-auto-break"> Auto-start breaks</label>
+                  <label class="check-row"><input type="checkbox" id="pomo-sound-enabled" checked> Gentle chime when finished</label>
+                  <div>
+                    <button type="submit" class="btn btn-secondary btn-sm">Save preferences</button>
+                  </div>
+                </form>
+              </details>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Mobile Bottom Navigation Bar -->
+      <nav class="mobile-tabbar" aria-label="Mobile navigation">
+        <button type="button" class="tabbar-btn is-active" data-nav="calendar">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 3v3M16 3v3M3.5 9.5h17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>Calendar</span>
+        </button>
+        <button type="button" class="tabbar-btn" data-nav="tasks">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Tasks</span>
+        </button>
+        <button type="button" class="tabbar-btn" data-nav="timer">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.2V13l2.6 1.6M9.5 3.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>Timer</span>
+        </button>
+        <button type="button" class="tabbar-btn" id="btn-mobile-drawer">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="M4 7h16M4 12h16M4 17h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span>Lists</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Native Swipeable Navigation Drawer for Phone & iPad -->
+  <dialog class="Drawer" id="mobile-drawer" aria-label="Workspace menu">
+    <div class="Drawer-scroller">
+      <div class="Drawer-sheet">
+        <div class="drawer-head">
+          <span class="workspace-name">Canopy</span>
+          <button type="button" class="icon-btn" id="drawer-close" aria-label="Close menu" autofocus>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        <div class="drawer-body" id="drawer-body"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- =================================================================== -->
+  <!-- Native <dialog> Modals                                              -->
+  <!-- =================================================================== -->
+
+  <!-- Task Modal -->
+  <dialog id="task-dialog" class="modal" closedby="any" aria-labelledby="task-dialog-title">
+    <div class="modal-head">
+      <h1 id="task-dialog-title">New task</h1>
+      <button type="button" class="icon-btn" data-close-dialog="task-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <form id="task-form" class="modal-form">
+      <input type="hidden" id="task-id" name="id">
+      <div class="field">
+        <label for="task-title">Title</label>
+        <input type="text" id="task-title" name="title" required autofocus placeholder="Task name">
+      </div>
+
+      <div class="field-grid-2">
+        <div class="field">
+          <label for="task-priority">Priority</label>
+          <select id="task-priority" name="priority">
+            <option value="none">None</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="urgent">Urgent</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="task-pomo-est">Estimated sessions</label>
+          <input type="number" id="task-pomo-est" name="pomodoro_estimate" min="0" max="99" value="0">
+        </div>
+      </div>
+
+      <div class="field-grid-3">
+        <div class="field">
+          <label for="task-due-date">Due date</label>
+          <input type="date" id="task-due-date" name="due_date">
+        </div>
+        <div class="field">
+          <label for="task-due-time">Time</label>
+          <input type="time" id="task-due-time" name="due_time">
+        </div>
+        <div class="field">
+          <label for="task-recurrence">Repeat</label>
+          <select id="task-recurrence" name="recurrence">
+            <option value="none">None</option>
+            <option value="daily">Daily</option>
+            <option value="weekdays">Weekdays</option>
+            <option value="weekly">Weekly</option>
+            <option value="biweekly">Biweekly</option>
+            <option value="monthly">Monthly</option>
+            <option value="yearly">Yearly</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="task-tags">Tags</label>
+        <input type="text" id="task-tags" name="tags" placeholder="work, personal, errands" autocorrect="off" autocapitalize="none">
+      </div>
+
+      <div class="field">
+        <label for="task-notes">Notes</label>
+        <textarea id="task-notes" name="notes" rows="3" placeholder="Optional notes..."></textarea>
+      </div>
+
+      <fieldset class="flat-fieldset">
+        <legend>Subtasks</legend>
+        <div id="task-subtasks-editor" class="subtasks-editor"></div>
+        <div class="inline-row">
+          <label for="new-subtask-input" class="visually-hidden">Add subtask</label>
+          <input type="text" id="new-subtask-input" placeholder="Add a subtask...">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-add-subtask-row">Add</button>
+        </div>
+      </fieldset>
+
+      <div class="modal-foot">
+        <button type="button" class="btn btn-danger-quiet" id="btn-delete-task" hidden>Delete</button>
+        <div class="modal-foot-right">
+          <button type="button" class="quiet-btn" data-close-dialog="task-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Simple Event Modal -->
+  <dialog id="event-dialog" class="modal" closedby="any" aria-labelledby="event-dialog-title">
+    <div class="modal-head">
+      <h1 id="event-dialog-title">New event</h1>
+      <button type="button" class="icon-btn" data-close-dialog="event-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <form id="event-form" class="modal-form">
+      <input type="hidden" id="event-id" name="id">
+
+      <div class="field">
+        <label for="event-title">Title</label>
+        <input type="text" id="event-title" name="title" required autofocus placeholder="Event, deadline, or flight">
+      </div>
+
+      <div class="field-grid-2">
+        <div class="field">
+          <label for="event-date">Date</label>
+          <input type="date" id="event-date" name="date" required>
+        </div>
+        <div class="field">
+          <label for="event-end-date">End date</label>
+          <input type="date" id="event-end-date" name="end_date">
+        </div>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" id="event-all-day" name="all_day">
+        All day
+      </label>
+
+      <div class="field-grid-3" id="event-time-row">
+        <div class="field">
+          <label for="event-start-time">Start</label>
+          <input type="time" id="event-start-time" name="start_time">
+        </div>
+        <div class="field">
+          <label for="event-end-time">End</label>
+          <input type="time" id="event-end-time" name="end_time">
+        </div>
+        <div class="field">
+          <label for="event-recurrence">Repeat</label>
+          <select id="event-recurrence" name="recurrence">
+            <option value="none">None</option>
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option>
+            <option value="yearly">Yearly</option>
+          </select>
+        </div>
+      </div>
+
+      <fieldset class="flat-fieldset">
+        <legend>Colour</legend>
+        <div class="swatch-row" id="event-color-swatches">
+          <label class="swatch"><input type="radio" name="event_color" value="#5c7461" checked><span class="swatch-dot" style="--sw:#5c7461"></span>Sage</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#3e5c4e"><span class="swatch-dot" style="--sw:#3e5c4e"></span>Pine</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#7a8a56"><span class="swatch-dot" style="--sw:#7a8a56"></span>Moss</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#4d7678"><span class="swatch-dot" style="--sw:#4d7678"></span>Teal</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#5f7282"><span class="swatch-dot" style="--sw:#5f7282"></span>Slate</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#5c6382"><span class="swatch-dot" style="--sw:#5c6382"></span>Indigo</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#9a6e54"><span class="swatch-dot" style="--sw:#9a6e54"></span>Clay</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#a65f4e"><span class="swatch-dot" style="--sw:#a65f4e"></span>Terracotta</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#9c8248"><span class="swatch-dot" style="--sw:#9c8248"></span>Ochre</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#7d5d63"><span class="swatch-dot" style="--sw:#7d5d63"></span>Cedar</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#785c75"><span class="swatch-dot" style="--sw:#785c75"></span>Plum</label>
+          <label class="swatch"><input type="radio" name="event_color" value="#78756e"><span class="swatch-dot" style="--sw:#78756e"></span>Stone</label>
+        </div>
+      </fieldset>
+
+      <div class="field">
+        <label for="event-notes">Notes</label>
+        <textarea id="event-notes" name="notes" rows="3" placeholder="Location, confirmation number, details..."></textarea>
+      </div>
+
+      <div class="modal-foot">
+        <button type="button" class="btn btn-danger-quiet" id="btn-delete-event" hidden>Delete</button>
+        <div class="modal-foot-right">
+          <button type="button" class="quiet-btn" data-close-dialog="event-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Custom List Modal -->
+  <dialog id="list-dialog" class="modal" closedby="any" aria-labelledby="list-dialog-title">
+    <div class="modal-head">
+      <h1 id="list-dialog-title">New list</h1>
+      <button type="button" class="icon-btn" data-close-dialog="list-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <form id="list-form" class="modal-form">
+      <input type="hidden" id="list-id" name="id">
+      <div class="field">
+        <label for="list-name">List name</label>
+        <input type="text" id="list-name" name="name" required autofocus placeholder="Groceries, Packing, Books, Movies...">
+      </div>
+      <div class="field">
+        <label for="list-description">Description (optional)</label>
+        <input type="text" id="list-description" name="description" placeholder="Short note about what goes in this list">
+      </div>
+      <fieldset class="flat-fieldset">
+        <legend>Colour</legend>
+        <div class="swatch-row" id="list-color-swatches">
+          <label class="swatch"><input type="radio" name="list_color" value="#5c7461" checked><span class="swatch-dot" style="--sw:#5c7461"></span>Sage</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#3e5c4e"><span class="swatch-dot" style="--sw:#3e5c4e"></span>Pine</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#7a8a56"><span class="swatch-dot" style="--sw:#7a8a56"></span>Moss</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#4d7678"><span class="swatch-dot" style="--sw:#4d7678"></span>Teal</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#5f7282"><span class="swatch-dot" style="--sw:#5f7282"></span>Slate</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#5c6382"><span class="swatch-dot" style="--sw:#5c6382"></span>Indigo</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#9a6e54"><span class="swatch-dot" style="--sw:#9a6e54"></span>Clay</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#a65f4e"><span class="swatch-dot" style="--sw:#a65f4e"></span>Terracotta</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#9c8248"><span class="swatch-dot" style="--sw:#9c8248"></span>Ochre</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#7d5d63"><span class="swatch-dot" style="--sw:#7d5d63"></span>Cedar</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#785c75"><span class="swatch-dot" style="--sw:#785c75"></span>Plum</label>
+          <label class="swatch"><input type="radio" name="list_color" value="#78756e"><span class="swatch-dot" style="--sw:#78756e"></span>Stone</label>
+        </div>
+      </fieldset>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-danger-quiet" id="btn-delete-list" hidden>Delete list</button>
+        <div class="modal-foot-right">
+          <button type="button" class="quiet-btn" data-close-dialog="list-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm Delete List Modal -->
+  <dialog id="confirm-delete-list-dialog" class="modal" closedby="any" aria-labelledby="confirm-delete-list-title">
+    <div class="modal-head">
+      <h1 id="confirm-delete-list-title">Delete list?</h1>
+      <button type="button" class="icon-btn" data-close-dialog="confirm-delete-list-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="modal-form">
+      <p id="confirm-delete-list-msg" class="confirm-msg">This will permanently remove this list and its items from your vault.</p>
+      <div class="modal-foot">
+        <div class="modal-foot-right">
+          <button type="button" class="quiet-btn" data-close-dialog="confirm-delete-list-dialog" autofocus>Cancel</button>
+          <button type="button" class="btn btn-danger-solid" id="btn-confirm-delete-list">Delete list</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Settings & Git Sync Modal -->
+  <dialog id="settings-dialog" class="modal modal-wide" closedby="any" aria-labelledby="settings-dialog-title">
+    <div class="modal-head">
+      <h1 id="settings-dialog-title">Settings</h1>
+      <button type="button" class="icon-btn" data-close-dialog="settings-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div class="settings-stack">
+      <form id="settings-form" class="modal-form">
+        <fieldset class="settings-box">
+          <legend>Git repository &amp; Obsidian vault</legend>
+          <div class="field">
+            <label for="cfg-repo-path">Local repository path</label>
+            <span id="cfg-repo-hint" class="hint">Path to your local Git clone or Obsidian Git vault.</span>
+            <input type="text" id="cfg-repo-path" name="repo_path" aria-describedby="cfg-repo-hint" required autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="cfg-subfolder">Subfolder (optional)</label>
+              <span id="cfg-sub-hint" class="hint">Scopes Markdown &amp; Git commits to one subfolder.</span>
+              <input type="text" id="cfg-subfolder" name="subfolder" aria-describedby="cfg-sub-hint" placeholder="Repo root" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="cfg-auto-sync">Auto-sync every (minutes)</label>
+              <span id="cfg-sync-hint" class="hint">Set to 0 for manual sync only.</span>
+              <input type="number" id="cfg-auto-sync" name="auto_sync_minutes" aria-describedby="cfg-sync-hint" min="0" max="1440" value="0">
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="cfg-remote-url">GitHub remote (origin)</label>
+            <span id="cfg-remote-hint" class="hint">SSH or HTTPS remote URL using your local Git credentials.</span>
+            <input type="text" id="cfg-remote-url" name="remote_url" aria-describedby="cfg-remote-hint" placeholder="git@github.com:user/vault.git" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="cfg-commit-prefix">Commit prefix</label>
+              <input type="text" id="cfg-commit-prefix" name="commit_message_prefix" value="vault backup">
+            </div>
+            <label class="check-row align-end">
+              <input type="checkbox" id="cfg-pull-before-push" name="pull_before_push" checked>
+              Pull with rebase before push
+            </label>
+          </div>
+
+          <div class="inline-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-init-git">Initialize Git</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save settings</button>
+          </div>
+        </fieldset>
+      </form>
+
+      <section class="settings-box">
+        <h2>Repository status</h2>
+        <div class="status-summary" id="settings-git-summary"></div>
+        <div class="inline-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-settings-sync">Sync now</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-pull">Pull</button>
+          <button type="button" class="quiet-btn" id="btn-settings-push">Commit &amp; push</button>
+        </div>
+        <div class="field-grid-2">
+          <div>
+            <h3>Changed files</h3>
+            <ul class="mono-list" id="settings-dirty-list" role="list"></ul>
+          </div>
+          <div>
+            <h3>Recent commits</h3>
+            <ul class="mono-list" id="settings-commit-list" role="list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <fieldset class="settings-box">
+        <legend>Appearance</legend>
+        <div class="swatch-row" id="theme-selector">
+          <label class="swatch"><input type="radio" name="theme" value="system"> <span id="theme-system-label">System</span></label>
+          <label class="swatch"><input type="radio" name="theme" value="light"> Light</label>
+          <label class="swatch"><input type="radio" name="theme" value="dark"> Dark</label>
+        </div>
+      </fieldset>
+    </div>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

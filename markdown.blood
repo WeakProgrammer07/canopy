@@ -1,0 +1,854 @@
+namespace canopy
+
+// Safe string slicing that never traps on bounds or UTF-8 boundaries.
+pub fn safe_slice(s: str, start: u64, end: u64) -> str {
+    let n: u64 = s.len()
+    let a: u64 = if start > n { n } else { start }
+    let b: u64 = if end > n { n } else { end }
+    if a >= b {
+        return ""
+    }
+    let sa: u64 = s.floor_char_boundary(a)
+    let sb: u64 = s.floor_char_boundary(b)
+    if sa >= sb {
+        return ""
+    }
+    s[sa..sb].clone()
+}
+
+pub fn slugify(input: str) -> str {
+    let lower: str = std.text.ascii_lower_str(input.trim())
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(lower.len())
+    let prev_dash: bool = true
+    for i in 0u64..lower.len() {
+        let ch: u8 = lower.byte(i)
+        let is_alpha: bool = ch >= 97u8 && ch <= 122u8
+        let is_digit: bool = ch >= 48u8 && ch <= 57u8
+        if is_alpha || is_digit {
+            out.push_byte(ch)
+            prev_dash = false
+        } else if (ch == 45u8 || ch == 95u8 || ch == 32u8) && !prev_dash {
+            out.push_byte(45u8)
+            prev_dash = true
+        }
+    }
+    let raw: str = out.to_str() ?? ""
+    let trimmed: str = trim_trailing_dashes(raw)
+    if trimmed.is_empty() {
+        return "list"
+    }
+    if trimmed.len() > 48u64 {
+        trim_trailing_dashes(safe_slice(trimmed, 0u64, 48u64))
+    } else {
+        trimmed
+    }
+}
+
+priv fn trim_trailing_dashes(s: str) -> str {
+    let end: u64 = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == 45u8 {
+        end -= 1u64
+    }
+    safe_slice(s, 0u64, end)
+}
+
+pub fn sanitize_id(input: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(input.len())
+    for i in 0u64..input.len() {
+        let ch: u8 = input.byte(i)
+        let ok: bool = (ch >= 97u8 && ch <= 122u8)
+            || (ch >= 65u8 && ch <= 90u8)
+            || (ch >= 48u8 && ch <= 57u8)
+            || ch == 45u8
+            || ch == 95u8
+        if ok {
+            out.push_byte(ch)
+        }
+    }
+    let res: str = out.to_str() ?? ""
+    if res.is_empty() { "item" } else { res }
+}
+
+pub fn sanitize_subfolder(raw: str) -> str {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    let parts: Vec<str> = trimmed.split("/")
+    let clean: Vec<str> = []
+    for i in 0u64..parts.len() {
+        let seg: str = parts[i].trim()
+        if seg.is_empty() || seg == "." || seg == ".." {
+            continue
+        }
+        clean.push(seg)
+    }
+    std.text.join(clean, "/")
+}
+
+pub fn generate_id(prefix: str) -> str needs { std.sys.Clock } {
+    let ns: i64 = std.time.wall_ns()
+    let u: u64 = if ns < 0i64 { 0u64 } else { ns.to_u64() }
+    let ms: u64 = u / 1_000_000u64
+    let sub: u64 = (u / 1_000u64) % 10000u64
+    "${prefix}_${ms}_${sub}"
+}
+
+pub fn today_iso_date() -> str needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt: std.time.DateTime = std.time.local(ts) catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    std.time.format_date(dt.date)
+}
+
+pub fn now_local_time_hm() -> str needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt: std.time.DateTime = std.time.local(ts) catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    let t: str = std.time.format_time(dt.time)
+    safe_slice(t, 0u64, 5u64)
+}
+
+pub fn now_local_stamp() -> str needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt: std.time.DateTime = std.time.local(ts) catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    let d: str = std.time.format_date(dt.date)
+    let t: str = safe_slice(std.time.format_time(dt.time), 0u64, 8u64)
+    "$d $t"
+}
+
+pub fn now_wall_ms() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.time.wall_ns()
+    if ns <= 0i64 { 0u64 } else { ns.to_u64() / 1_000_000u64 }
+}
+
+pub fn next_recurrence_date(base_date: str, recurrence: str) -> str {
+    let rec: str = std.text.ascii_lower_str(recurrence.trim())
+    if rec.is_empty() || rec == "none" {
+        return ""
+    }
+    let parsed: Result<std.time.Date, std.Malformed> = try std.time.parse_date(base_date.trim())
+    let .Ok(d) = parsed else {
+        return ""
+    }
+    let next_d: std.time.Date = match rec {
+        "daily" => std.time.add_days(d, 1i64),
+        "weekdays" => {
+            let candidate: std.time.Date = std.time.add_days(d, 1i64)
+            match std.time.weekday(candidate) {
+                std.time.Weekday.Sat => std.time.add_days(candidate, 2i64),
+                std.time.Weekday.Sun => std.time.add_days(candidate, 1i64),
+                _ => candidate,
+            }
+        },
+        "weekly" => std.time.add_days(d, 7i64),
+        "biweekly" => std.time.add_days(d, 14i64),
+        "monthly" => std.time.add_months(d, 1i64),
+        "yearly" => std.time.add_months(d, 12i64),
+        _ => return "",
+    }
+    std.time.format_date(next_d)
+}
+
+// YAML helpers (Obsidian-compatible frontmatter)
+
+pub fn yaml_escape(s: str) -> str {
+    let clean: str = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", "")
+    "\"$clean\""
+}
+
+pub fn yaml_unescape(raw: str) -> str {
+    let t: str = raw.trim()
+    if t.len() >= 2u64 {
+        let first: u8 = t.byte(0u64)
+        let last: u8 = t.byte(t.len() - 1u64)
+        if (first == 34u8 && last == 34u8) || (first == 39u8 && last == 39u8) {
+            let inner: str = safe_slice(t, 1u64, t.len() - 1u64)
+            if first == 34u8 {
+                return inner.replace("\\\"", "\"").replace("\\\\", "\\")
+            }
+            return inner
+        }
+    }
+    t
+}
+
+pub struct SplitFrontmatter {
+    pub fields: Map<str, str>,
+    pub body: str,
+}
+
+pub fn split_frontmatter(md: str) -> SplitFrontmatter {
+    let fields: Map<str, str> = Map.new<str, str>()
+    let normalized: str = md.replace("\r\n", "\n")
+    let lines: Vec<str> = normalized.lines()
+    if lines.is_empty() || lines[0u64].trim() != "---" {
+        return SplitFrontmatter { fields: move fields, body: normalized }
+    }
+    let end_idx: u64 = 0u64
+    let found_end: bool = for i in 1u64..lines.len() {
+        if lines[i].trim() == "---" {
+            end_idx = i
+            break true
+        }
+        let line: str = lines[i]
+        let colon_res: Result<u64, std.NotFound> = try line.find(":")
+        if colon_res is .Ok(pos) {
+            let key: str = safe_slice(line, 0u64, pos).trim()
+            let val: str = safe_slice(line, pos + 1u64, line.len()).trim()
+            if !key.is_empty() {
+                fields.insert(move key, move val)
+            }
+        }
+    } else {
+        false
+    }
+    if !found_end {
+        return SplitFrontmatter { fields: move fields, body: normalized }
+    }
+    let body_lines: Vec<str> = []
+    for i in (end_idx + 1u64)..lines.len() {
+        body_lines.push(lines[i].clone())
+    }
+    SplitFrontmatter { fields: move fields, body: std.text.join(body_lines, "\n") }
+}
+
+priv fn fm_str(fields: Map<str, str>, key: str, fallback: str) -> str {
+    if fields.lookup(key) is .Some(v) {
+        let u: str = yaml_unescape(v)
+        if !u.is_empty() { u } else { fallback }
+    } else {
+        fallback
+    }
+}
+
+priv fn fm_u64(fields: Map<str, str>, key: str, fallback: u64) -> u64 {
+    if fields.lookup(key) is .Some(v) {
+        let u: str = yaml_unescape(v)
+        std.num.parse_u64(u) catch {
+            std.Malformed { .. } => fallback,
+            std.Overflow { .. } => fallback,
+        }
+    } else {
+        fallback
+    }
+}
+
+priv fn fm_bool(fields: Map<str, str>, key: str, fallback: bool) -> bool {
+    if fields.lookup(key) is .Some(v) {
+        let u: str = std.text.ascii_lower_str(yaml_unescape(v))
+        if u == "true" || u == "yes" || u == "1" {
+            true
+        } else if u == "false" || u == "no" || u == "0" {
+            false
+        } else {
+            fallback
+        }
+    } else {
+        fallback
+    }
+}
+
+priv struct CommentSplit {
+    pub visible: str,
+    pub meta: Map<str, str>,
+}
+
+priv fn extract_bt_comment(line: str) -> CommentSplit {
+    let meta: Map<str, str> = Map.new<str, str>()
+    let start_res: Result<u64, std.NotFound> = try line.find("<!-- bt:")
+    let .Ok(start_pos) = start_res else {
+        return CommentSplit { visible: line.trim(), meta: move meta }
+    }
+    let after_prefix: u64 = start_pos + 8u64
+    let end_res: Result<u64, std.NotFound> = try line.find_from("-->", after_prefix)
+    let .Ok(end_pos) = end_res else {
+        return CommentSplit { visible: line.trim(), meta: move meta }
+    }
+    let payload: str = safe_slice(line, after_prefix, end_pos).trim()
+    let pairs: Vec<str> = payload.split(";")
+    for i in 0u64..pairs.len() {
+        let pair: str = pairs[i].trim()
+        let eq_res: Result<u64, std.NotFound> = try pair.find("=")
+        if eq_res is .Ok(eq_pos) {
+            let k: str = safe_slice(pair, 0u64, eq_pos).trim()
+            let v: str = safe_slice(pair, eq_pos + 1u64, pair.len()).trim()
+            if !k.is_empty() {
+                meta.insert(move k, move v)
+            }
+        }
+    }
+    let before: str = safe_slice(line, 0u64, start_pos).trim()
+    CommentSplit { visible: before, meta: move meta }
+}
+
+priv fn sanitize_comment_val(s: str) -> str {
+    s.replace(";", "_").replace("-->", "").replace("\n", " ").trim()
+}
+
+priv struct InlineFieldsSplit {
+    pub text: str,
+    pub fields: Map<str, str>,
+}
+
+priv fn extract_dataview_fields(input: str) -> InlineFieldsSplit {
+    let fields: Map<str, str> = Map.new<str, str>()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(input.len())
+    let pos: u64 = 0u64
+    let n: u64 = input.len()
+    while pos < n {
+        let open_res: Result<u64, std.NotFound> = try input.find_from("[", pos)
+        let .Ok(open_idx) = open_res else {
+            out.push_str(safe_slice(input, pos, n))
+            break
+        }
+        out.push_str(safe_slice(input, pos, open_idx))
+        let close_res: Result<u64, std.NotFound> = try input.find_from("]", open_idx + 1u64)
+        let .Ok(close_idx) = close_res else {
+            out.push_str(safe_slice(input, open_idx, n))
+            break
+        }
+        let inner: str = safe_slice(input, open_idx + 1u64, close_idx)
+        let sep_res: Result<u64, std.NotFound> = try inner.find("::")
+        if sep_res is .Ok(sep_idx) {
+            let k: str = std.text.ascii_lower_str(safe_slice(inner, 0u64, sep_idx).trim())
+            let v: str = safe_slice(inner, sep_idx + 2u64, inner.len()).trim()
+            if !k.is_empty() {
+                fields.insert(move k, move v)
+            }
+        } else {
+            out.push_str(safe_slice(input, open_idx, close_idx + 1u64))
+        }
+        pos = close_idx + 1u64
+    }
+    InlineFieldsSplit {
+        text: (out.to_str() ?? "").trim(),
+        fields: move fields,
+    }
+}
+
+// =========================================================================
+// Tasks Markdown (`tasks.md`) — due dates, priorities, repeat, subtasks
+// =========================================================================
+
+pub fn serialize_tasks_file(tasks: Vec<TaskItem>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("---\n")
+    out.push_str("type: tasks\n")
+    out.push_str("---\n\n# Tasks\n\n")
+
+    for i in 0u64..tasks.len() {
+        let task: TaskItem = tasks[i].clone()
+        if task.done {
+            out.push_str("- [x] ")
+        } else {
+            out.push_str("- [ ] ")
+        }
+        let clean_title: str = task.title.replace("\n", " ").replace("\r", "").trim()
+        out.push_str(clean_title)
+
+        if !task.priority.trim().is_empty() && task.priority.trim() != "none" {
+            out.push_str(" [priority:: ")
+            out.push_str(task.priority.trim())
+            out.push_str("]")
+        }
+        if !task.due_date.trim().is_empty() {
+            out.push_str(" [due:: ")
+            out.push_str(task.due_date.trim())
+            out.push_str("]")
+        }
+        if !task.due_time.trim().is_empty() {
+            out.push_str(" [time:: ")
+            out.push_str(task.due_time.trim())
+            out.push_str("]")
+        }
+        if !task.recurrence.trim().is_empty() && task.recurrence.trim() != "none" {
+            out.push_str(" [repeat:: ")
+            out.push_str(task.recurrence.trim())
+            out.push_str("]")
+        }
+        for ti in 0u64..task.tags.len() {
+            let raw_tag: str = task.tags[ti].trim()
+            if !raw_tag.is_empty() {
+                let tag_clean: str = if raw_tag.starts_with("#") {
+                    safe_slice(raw_tag, 1u64, raw_tag.len())
+                } else {
+                    raw_tag
+                }
+                let tag_tok: str = tag_clean.replace(" ", "-")
+                if !tag_tok.is_empty() {
+                    out.push_str(" #")
+                    out.push_str(tag_tok)
+                }
+            }
+        }
+        if task.done && !task.completed_date.trim().is_empty() {
+            out.push_str(" [completion:: ")
+            out.push_str(task.completed_date.trim())
+            out.push_str("]")
+        }
+
+        out.push_str(" <!-- bt:id=")
+        out.push_str(sanitize_comment_val(task.id))
+        if task.pomodoro_count > 0u64 {
+            out.push_str(";pomo=")
+            out.push_u64(task.pomodoro_count)
+        }
+        if task.pomodoro_estimate > 0u64 {
+            out.push_str(";est=")
+            out.push_u64(task.pomodoro_estimate)
+        }
+        out.push_str(" -->\n")
+
+        for si in 0u64..task.subtasks.len() {
+            let st: Subtask = task.subtasks[si].clone()
+            if st.done {
+                out.push_str("  - [x] ")
+            } else {
+                out.push_str("  - [ ] ")
+            }
+            out.push_str(st.title.replace("\n", " ").replace("\r", "").trim())
+            if !st.id.is_empty() {
+                out.push_str(" <!-- bt:sid=")
+                out.push_str(sanitize_comment_val(st.id))
+                out.push_str(" -->")
+            }
+            out.push_str("\n")
+        }
+
+        if !task.notes.trim().is_empty() {
+            let nlines: Vec<str> = task.notes.replace("\r\n", "\n").lines()
+            for ni in 0u64..nlines.len() {
+                out.push_str("  > ")
+                out.push_str(nlines[ni])
+                out.push_str("\n")
+            }
+        }
+    }
+
+    out.to_str() ?? ""
+}
+
+priv fn parse_task_line(raw: str, fallback_idx: u64) -> Option<TaskItem> {
+    let done: bool = false
+    let rest: str = ""
+    if raw.starts_with("- [ ] ") || raw.starts_with("* [ ] ") {
+        done = false
+        rest = safe_slice(raw, 6u64, raw.len())
+    } else if raw.starts_with("- [x] ") || raw.starts_with("- [X] ") || raw.starts_with("* [x] ") || raw.starts_with("* [X] ") {
+        done = true
+        rest = safe_slice(raw, 6u64, raw.len())
+    } else {
+        return .None
+    }
+
+    let csplit: CommentSplit = extract_bt_comment(rest)
+    let id: str = csplit.meta.lookup("id") ?? "t_${fallback_idx}"
+    let pomo_count: u64 = match csplit.meta.lookup("pomo") {
+        .Some(v) => std.num.parse_u64(v) catch {
+            std.Malformed { .. } => 0u64,
+            std.Overflow { .. } => 0u64,
+        },
+        .None => 0u64,
+    }
+    let pomo_est: u64 = match csplit.meta.lookup("est") {
+        .Some(v) => std.num.parse_u64(v) catch {
+            std.Malformed { .. } => 0u64,
+            std.Overflow { .. } => 0u64,
+        },
+        .None => 0u64,
+    }
+
+    let dv: InlineFieldsSplit = extract_dataview_fields(csplit.visible)
+    let due_date: str = dv.fields.lookup("due") ?? ""
+    let due_time: str = dv.fields.lookup("time") ?? ""
+    let priority: str = dv.fields.lookup("priority") ?? "none"
+    let recurrence: str = dv.fields.lookup("repeat") ?? "none"
+    let completed_date: str = dv.fields.lookup("completion") ?? ""
+
+    let tokens: Vec<str> = dv.text.split(" ")
+    let title_parts: Vec<str> = []
+    let tags: Vec<str> = []
+
+    let i: u64 = 0u64
+    while i < tokens.len() {
+        let tok: str = tokens[i].trim()
+        if tok.is_empty() {
+            i += 1u64
+            continue
+        }
+        if tok.starts_with("#") && tok.len() > 1u64 {
+            let tag_name: str = safe_slice(tok, 1u64, tok.len())
+            if !tags.contains(tag_name) {
+                tags.push(tag_name)
+            }
+            i += 1u64
+            continue
+        }
+        title_parts.push(tok)
+        i += 1u64
+    }
+
+    .Some(TaskItem {
+        id: id,
+        title: std.text.join(title_parts, " "),
+        done: done,
+        due_date: due_date,
+        due_time: due_time,
+        priority: priority,
+        tags: move tags,
+        recurrence: recurrence,
+        completed_date: completed_date,
+        notes: "",
+        subtasks: [],
+        pomodoro_count: pomo_count,
+        pomodoro_estimate: pomo_est,
+    })
+}
+
+pub fn parse_tasks_file(md: str) -> Vec<TaskItem> {
+    let split: SplitFrontmatter = split_frontmatter(md)
+    let lines: Vec<str> = split.body.lines()
+    let tasks: Vec<TaskItem> = []
+    let note_buf: Vec<str> = []
+    let has_current: bool = false
+    let current: TaskItem = TaskItem {}
+    let sub_counter: u64 = 1u64
+
+    for i in 0u64..lines.len() {
+        let line: str = lines[i]
+        if has_current && (line.starts_with("  - [") || line.starts_with("\t- [") || line.starts_with("    - [")) {
+            let trimmed: str = line.trim()
+            let st_done: bool = trimmed.starts_with("- [x] ") || trimmed.starts_with("- [X] ")
+            let st_rest: str = if trimmed.len() >= 6u64 { safe_slice(trimmed, 6u64, trimmed.len()) } else { "" }
+            let sc: CommentSplit = extract_bt_comment(st_rest)
+            let sid: str = sc.meta.lookup("sid") ?? "st_${current.id}_${sub_counter}"
+            sub_counter += 1u64
+            current.subtasks.push(Subtask {
+                id: sid,
+                title: sc.visible,
+                done: st_done,
+            })
+            continue
+        }
+
+        if has_current && (line.starts_with("  >") || line.starts_with("\t>")) {
+            let trimmed_n: str = line.trim()
+            let note_text: str = if trimmed_n.starts_with("> ") {
+                safe_slice(trimmed_n, 2u64, trimmed_n.len())
+            } else if trimmed_n.starts_with(">") {
+                safe_slice(trimmed_n, 1u64, trimmed_n.len())
+            } else {
+                trimmed_n
+            }
+            note_buf.push(note_text)
+            continue
+        }
+
+        let parsed: Option<TaskItem> = parse_task_line(line, tasks.len() + 1u64)
+        if parsed is .Some(new_task) {
+            if has_current {
+                current.notes = std.text.join(note_buf, "\n")
+                tasks.push(move current)
+                note_buf.clear()
+            }
+            current = move new_task
+            has_current = true
+            sub_counter = 1u64
+        }
+    }
+
+    if has_current {
+        current.notes = std.text.join(note_buf, "\n")
+        tasks.push(move current)
+    }
+
+    tasks
+}
+
+// =========================================================================
+// Simple Custom Lists Markdown (`lists/<slug>.md`) — uncluttered checklists
+// =========================================================================
+
+pub fn serialize_custom_list(list: CustomList) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(384u64)
+    out.push_str("---\n")
+    out.push_str("type: custom-list\n")
+    out.push_str("id: ")
+    out.push_str(yaml_escape(list.id))
+    out.push_str("\nname: ")
+    out.push_str(yaml_escape(list.name))
+    out.push_str("\ndescription: ")
+    out.push_str(yaml_escape(list.description))
+    out.push_str("\ncolor: ")
+    out.push_str(yaml_escape(if list.color.is_empty() { "#5c7461" } else { list.color }))
+    out.push_str("\norder: ")
+    out.push_u64(list.order)
+    out.push_str("\n---\n\n# ")
+    out.push_str(list.name)
+    out.push_str("\n\n")
+
+    for i in 0u64..list.items.len() {
+        let it: CustomListItem = list.items[i].clone()
+        if it.done {
+            out.push_str("- [x] ")
+        } else {
+            out.push_str("- [ ] ")
+        }
+        out.push_str(it.text.replace("\n", " ").replace("\r", "").trim())
+        if !it.id.is_empty() {
+            out.push_str(" <!-- bt:id=")
+            out.push_str(sanitize_comment_val(it.id))
+            out.push_str(" -->")
+        }
+        out.push_str("\n")
+        if !it.note.trim().is_empty() {
+            let nlines: Vec<str> = it.note.replace("\r\n", "\n").lines()
+            for ni in 0u64..nlines.len() {
+                out.push_str("  > ")
+                out.push_str(nlines[ni])
+                out.push_str("\n")
+            }
+        }
+    }
+
+    out.to_str() ?? ""
+}
+
+pub fn parse_custom_list(md: str, fallback_id: str) -> CustomList {
+    let split: SplitFrontmatter = split_frontmatter(md)
+    let id: str = sanitize_id(fm_str(split.fields, "id", fallback_id))
+    let name: str = fm_str(split.fields, "name", fallback_id)
+    let description: str = fm_str(split.fields, "description", "")
+    let color: str = fm_str(split.fields, "color", "#5c7461")
+    let order: u64 = fm_u64(split.fields, "order", 50u64)
+
+    let lines: Vec<str> = split.body.lines()
+    let items: Vec<CustomListItem> = []
+    let note_buf: Vec<str> = []
+    let has_current: bool = false
+    let current: CustomListItem = CustomListItem {}
+
+    for i in 0u64..lines.len() {
+        let line: str = lines[i]
+        if name == fallback_id && line.starts_with("# ") {
+            name = safe_slice(line, 2u64, line.len()).trim()
+            continue
+        }
+
+        if has_current && (line.starts_with("  >") || line.starts_with("\t>")) {
+            let trimmed_n: str = line.trim()
+            let note_text: str = if trimmed_n.starts_with("> ") {
+                safe_slice(trimmed_n, 2u64, trimmed_n.len())
+            } else if trimmed_n.starts_with(">") {
+                safe_slice(trimmed_n, 1u64, trimmed_n.len())
+            } else {
+                trimmed_n
+            }
+            note_buf.push(note_text)
+            continue
+        }
+
+        let is_open: bool = line.starts_with("- [ ] ") || line.starts_with("* [ ] ")
+        let is_done: bool = line.starts_with("- [x] ") || line.starts_with("- [X] ") || line.starts_with("* [x] ") || line.starts_with("* [X] ")
+        if is_open || is_done {
+            if has_current {
+                current.note = std.text.join(note_buf, "\n")
+                items.push(move current)
+                note_buf.clear()
+            }
+            let rest: str = safe_slice(line, 6u64, line.len())
+            let sc: CommentSplit = extract_bt_comment(rest)
+            let iid: str = sc.meta.lookup("id") ?? "li_${id}_${items.len() + 1u64}"
+            current = CustomListItem {
+                id: iid,
+                text: sc.visible,
+                done: is_done,
+                note: "",
+            }
+            has_current = true
+        }
+    }
+
+    if has_current {
+        current.note = std.text.join(note_buf, "\n")
+        items.push(move current)
+    }
+
+    CustomList {
+        id: id,
+        name: name,
+        description: description,
+        color: color,
+        order: order,
+        items: move items,
+    }
+}
+
+// =========================================================================
+// Simple Calendar Events Markdown (`events/<id>.md`)
+// =========================================================================
+
+pub fn serialize_event(ev: CalendarEvent) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(384u64)
+    out.push_str("---\n")
+    out.push_str("type: event\n")
+    out.push_str("id: ")
+    out.push_str(yaml_escape(ev.id))
+    out.push_str("\ntitle: ")
+    out.push_str(yaml_escape(ev.title))
+    out.push_str("\ndate: ")
+    out.push_str(yaml_escape(ev.date))
+    out.push_str("\nend_date: ")
+    out.push_str(yaml_escape(if ev.end_date.is_empty() { ev.date } else { ev.end_date }))
+    out.push_str("\nstart_time: ")
+    out.push_str(yaml_escape(ev.start_time))
+    out.push_str("\nend_time: ")
+    out.push_str(yaml_escape(ev.end_time))
+    out.push_str("\nall_day: ")
+    out.push_str(if ev.all_day { "true" } else { "false" })
+    out.push_str("\ncolor: ")
+    out.push_str(yaml_escape(if ev.color.is_empty() { "#5c7461" } else { ev.color }))
+    out.push_str("\nrecurrence: ")
+    out.push_str(yaml_escape(if ev.recurrence.is_empty() { "none" } else { ev.recurrence }))
+    out.push_str("\n---\n\n")
+    if !ev.notes.trim().is_empty() {
+        out.push_str(ev.notes.trim())
+        out.push_str("\n")
+    }
+    out.to_str() ?? ""
+}
+
+pub fn parse_event(md: str, fallback_id: str) -> CalendarEvent {
+    let split: SplitFrontmatter = split_frontmatter(md)
+    let id: str = sanitize_id(fm_str(split.fields, "id", fallback_id))
+    let date: str = fm_str(split.fields, "date", "")
+    let end_date: str = fm_str(split.fields, "end_date", date)
+
+    CalendarEvent {
+        id: id,
+        title: fm_str(split.fields, "title", fallback_id),
+        date: date,
+        end_date: end_date,
+        start_time: fm_str(split.fields, "start_time", ""),
+        end_time: fm_str(split.fields, "end_time", ""),
+        all_day: fm_bool(split.fields, "all_day", false),
+        color: fm_str(split.fields, "color", "#5c7461"),
+        recurrence: fm_str(split.fields, "recurrence", "none"),
+        notes: split.body.trim(),
+    }
+}
+
+// =========================================================================
+// Pomodoro Log & Config Markdown (`pomodoro/sessions.md`)
+// =========================================================================
+
+pub struct PomodoroFileData {
+    pub config: PomodoroConfig,
+    pub sessions: Vec<PomodoroSession>,
+}
+
+pub fn serialize_pomodoro_file(cfg: PomodoroConfig, sessions: Vec<PomodoroSession>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("---\n")
+    out.push_str("type: pomodoro-log\n")
+    out.push_str("work_minutes: ")
+    out.push_u64(cfg.work_minutes)
+    out.push_str("\nshort_break_minutes: ")
+    out.push_u64(cfg.short_break_minutes)
+    out.push_str("\nlong_break_minutes: ")
+    out.push_u64(cfg.long_break_minutes)
+    out.push_str("\nsessions_before_long_break: ")
+    out.push_u64(cfg.sessions_before_long_break)
+    out.push_str("\nauto_start_breaks: ")
+    out.push_str(if cfg.auto_start_breaks { "true" } else { "false" })
+    out.push_str("\nsound_enabled: ")
+    out.push_str(if cfg.sound_enabled { "true" } else { "false" })
+    out.push_str("\n---\n\n# Focus Log\n\n## Sessions\n\n")
+
+    for i in 0u64..sessions.len() {
+        let s: PomodoroSession = sessions[i].clone()
+        let mode_label: str = match s.mode {
+            "short_break" => "Short Break",
+            "long_break" => "Long Break",
+            _ => "Focus",
+        }
+        out.push_str("- ")
+        out.push_str(s.date)
+        out.push_str(" ")
+        out.push_str(s.start_time)
+        out.push_str(" - ")
+        out.push_u64(s.duration_minutes)
+        out.push_str("m ")
+        out.push_str(mode_label)
+        if !s.task_title.trim().is_empty() {
+            out.push_str(" - [[tasks|")
+            out.push_str(s.task_title.replace("]", "").replace("|", "-").trim())
+            out.push_str("]]")
+        }
+        out.push_str(" <!-- bt:id=")
+        out.push_str(sanitize_comment_val(s.id))
+        out.push_str(";date=")
+        out.push_str(sanitize_comment_val(s.date))
+        out.push_str(";time=")
+        out.push_str(sanitize_comment_val(s.start_time))
+        out.push_str(";mode=")
+        out.push_str(sanitize_comment_val(s.mode))
+        out.push_str(";mins=")
+        out.push_u64(s.duration_minutes)
+        out.push_str(";task=")
+        out.push_str(sanitize_comment_val(s.task_id))
+        out.push_str(";title=")
+        out.push_str(sanitize_comment_val(s.task_title))
+        out.push_str(";done=")
+        out.push_str(if s.completed { "true" } else { "false" })
+        out.push_str(" -->\n")
+    }
+
+    out.to_str() ?? ""
+}
+
+pub fn parse_pomodoro_file(md: str) -> PomodoroFileData {
+    let split: SplitFrontmatter = split_frontmatter(md)
+    let cfg: PomodoroConfig = PomodoroConfig {
+        work_minutes: fm_u64(split.fields, "work_minutes", 25u64),
+        short_break_minutes: fm_u64(split.fields, "short_break_minutes", 5u64),
+        long_break_minutes: fm_u64(split.fields, "long_break_minutes", 15u64),
+        sessions_before_long_break: fm_u64(split.fields, "sessions_before_long_break", 4u64),
+        auto_start_breaks: fm_bool(split.fields, "auto_start_breaks", false),
+        sound_enabled: fm_bool(split.fields, "sound_enabled", true),
+    }
+
+    let sessions: Vec<PomodoroSession> = []
+    let lines: Vec<str> = split.body.lines()
+    for i in 0u64..lines.len() {
+        let line: str = lines[i].trim()
+        if !line.starts_with("- ") {
+            continue
+        }
+        let sc: CommentSplit = extract_bt_comment(line)
+        if sc.meta.lookup("id") is .Some(sid) {
+            let mins: u64 = match sc.meta.lookup("mins") {
+                .Some(m) => std.num.parse_u64(m) catch {
+                    std.Malformed { .. } => 25u64,
+                    std.Overflow { .. } => 25u64,
+                },
+                .None => 25u64,
+            }
+            let done_str: str = sc.meta.lookup("done") ?? "true"
+            sessions.push(PomodoroSession {
+                id: sid,
+                date: sc.meta.lookup("date") ?? "",
+                start_time: sc.meta.lookup("time") ?? "",
+                mode: sc.meta.lookup("mode") ?? "focus",
+                duration_minutes: mins,
+                task_id: sc.meta.lookup("task") ?? "",
+                task_title: sc.meta.lookup("title") ?? "",
+                completed: done_str != "false",
+            })
+        }
+    }
+
+    PomodoroFileData {
+        config: cfg,
+        sessions: move sessions,
+    }
+}

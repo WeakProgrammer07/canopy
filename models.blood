@@ -1,0 +1,228 @@
+namespace canopy
+
+@derive(std.Json, Eq)
+pub struct Subtask {
+    pub id: str = "",
+    pub title: str = "",
+    pub done: bool = false,
+}
+
+@derive(std.Json, Eq)
+pub struct TaskItem {
+    pub id: str = "",
+    pub title: str = "",
+    pub done: bool = false,
+    pub due_date: str = "",
+    pub due_time: str = "",
+    pub priority: str = "none",
+    pub tags: Vec<str> = [],
+    pub recurrence: str = "none",
+    pub completed_date: str = "",
+    pub notes: str = "",
+    pub subtasks: Vec<Subtask> = [],
+    pub pomodoro_count: u64 = 0u64,
+    pub pomodoro_estimate: u64 = 0u64,
+}
+
+@derive(std.Json, Eq)
+pub struct CustomListItem {
+    pub id: str = "",
+    pub text: str = "",
+    pub done: bool = false,
+    pub note: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct CustomList {
+    pub id: str = "",
+    pub name: str = "",
+    pub description: str = "",
+    pub color: str = "#5c7461",
+    pub order: u64 = 0u64,
+    pub items: Vec<CustomListItem> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct CalendarEvent {
+    pub id: str = "",
+    pub title: str = "",
+    pub date: str = "",
+    pub end_date: str = "",
+    pub start_time: str = "",
+    pub end_time: str = "",
+    pub all_day: bool = false,
+    pub color: str = "#5c7461",
+    pub recurrence: str = "none",
+    pub notes: str = "",
+}
+
+@derive(std.Json, Eq, Copy)
+pub struct PomodoroConfig {
+    pub work_minutes: u64 = 25u64,
+    pub short_break_minutes: u64 = 5u64,
+    pub long_break_minutes: u64 = 15u64,
+    pub sessions_before_long_break: u64 = 4u64,
+    pub auto_start_breaks: bool = false,
+    pub sound_enabled: bool = true,
+}
+
+@derive(std.Json, Eq)
+pub struct PomodoroSession {
+    pub id: str = "",
+    pub date: str = "",
+    pub start_time: str = "",
+    pub mode: str = "focus",
+    pub duration_minutes: u64 = 25u64,
+    pub task_id: str = "",
+    pub task_title: str = "",
+    pub completed: bool = true,
+}
+
+@derive(std.Json, Eq)
+pub struct CommitInfo {
+    pub hash: str = "",
+    pub date: str = "",
+    pub message: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct GitStatus {
+    pub is_git_repo: bool = false,
+    pub repo_path: str = "",
+    pub subfolder: str = "",
+    pub branch: str = "",
+    pub remote_name: str = "origin",
+    pub remote_url: str = "",
+    pub has_remote: bool = false,
+    pub dirty_count: u64 = 0u64,
+    pub dirty_files: Vec<str> = [],
+    pub ahead: u64 = 0u64,
+    pub behind: u64 = 0u64,
+    pub has_conflicts: bool = false,
+    pub last_sync_at: str = "",
+    pub last_sync_ok: bool = true,
+    pub last_sync_message: str = "",
+    pub recent_commits: Vec<CommitInfo> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct AppConfig {
+    pub repo_path: str = "",
+    pub subfolder: str = "",
+    pub auto_sync_minutes: u64 = 0u64,
+    pub commit_message_prefix: str = "vault backup",
+    pub pull_before_push: bool = true,
+}
+
+@derive(std.Json, Eq)
+pub struct SyncRecord {
+    pub last_sync_at: str = "",
+    pub last_sync_ms: u64 = 0u64,
+    pub last_sync_ok: bool = true,
+    pub last_sync_message: str = "Ready",
+}
+
+@derive(std.Json, Eq)
+pub struct WorkspaceSnapshot {
+    pub config: AppConfig,
+    pub tasks: Vec<TaskItem>,
+    pub lists: Vec<CustomList>,
+    pub events: Vec<CalendarEvent>,
+    pub pomodoro_config: PomodoroConfig,
+    pub pomodoro_sessions: Vec<PomodoroSession>,
+    pub git_status: GitStatus,
+    pub server_date: str = "",
+}
+
+// API request payloads
+
+@derive(std.Json)
+pub struct CustomListDraft {
+    pub name: str = "",
+    pub description: str = "",
+    pub color: str = "#5c7461",
+    pub order: u64 = 99u64,
+}
+
+@derive(std.Json)
+pub struct CustomListItemDraft {
+    pub text: str = "",
+    pub done: bool = false,
+    pub note: str = "",
+}
+
+@derive(std.Json)
+pub struct TaskDraft {
+    pub title: str = "",
+    pub done: bool = false,
+    pub due_date: str = "",
+    pub due_time: str = "",
+    pub priority: str = "none",
+    pub tags: Vec<str> = [],
+    pub recurrence: str = "none",
+    pub completed_date: str = "",
+    pub notes: str = "",
+    pub subtasks: Vec<Subtask> = [],
+    pub pomodoro_count: u64 = 0u64,
+    pub pomodoro_estimate: u64 = 0u64,
+}
+
+@derive(std.Json)
+pub struct EventDraft {
+    pub title: str = "",
+    pub date: str = "",
+    pub end_date: str = "",
+    pub start_time: str = "",
+    pub end_time: str = "",
+    pub all_day: bool = false,
+    pub color: str = "#5c7461",
+    pub recurrence: str = "none",
+    pub notes: str = "",
+}
+
+@derive(std.Json)
+pub struct PomodoroSessionDraft {
+    pub date: str = "",
+    pub start_time: str = "",
+    pub mode: str = "focus",
+    pub duration_minutes: u64 = 25u64,
+    pub task_id: str = "",
+    pub task_title: str = "",
+    pub completed: bool = true,
+}
+
+@derive(std.Json)
+pub struct ConfigUpdateRequest {
+    pub repo_path: str = "",
+    pub subfolder: str = "",
+    pub auto_sync_minutes: u64 = 0u64,
+    pub commit_message_prefix: str = "vault backup",
+    pub pull_before_push: bool = true,
+    pub remote_url: str = "",
+    pub init_if_missing: bool = true,
+}
+
+@derive(std.Json)
+pub struct GitSyncRequest {
+    pub message: str = "",
+}
+
+@derive(std.Json)
+pub struct GitRemoteRequest {
+    pub remote_url: str = "",
+}
+
+@derive(std.Json)
+pub struct GitActionResponse {
+    pub ok: bool = false,
+    pub message: str = "",
+    pub stdout: str = "",
+    pub stderr: str = "",
+    pub git_status: GitStatus,
+}
+
+@derive(std.Json)
+pub struct OkResponse {
+    pub ok: bool = true,
+    pub id: str = "",
+}

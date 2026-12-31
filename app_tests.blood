@@ -1,0 +1,202 @@
+namespace canopy
+
+test "tasks.md markdown round-trip without emojis" {
+    let tasks: Vec<TaskItem> = [
+        TaskItem {
+            id: "t_100",
+            title: "Ship Canopy v1",
+            done: false,
+            due_date: "2027-01-15",
+            due_time: "17:00",
+            priority: "high",
+            tags: ["blood", "shipping"],
+            recurrence: "weekly",
+            completed_date: "",
+            notes: "Verify markdown roundtrip\nCheck git sync",
+            subtasks: [
+                Subtask { id: "st_1", title: "Write parser", done: true },
+                Subtask { id: "st_2", title: "Build calendar UI", done: false },
+            ],
+            pomodoro_count: 3u64,
+            pomodoro_estimate: 5u64,
+        },
+        TaskItem {
+            id: "t_101",
+            title: "Archive old notes",
+            done: true,
+            due_date: "2026-12-30",
+            due_time: "",
+            priority: "low",
+            tags: ["cleanup"],
+            recurrence: "none",
+            completed_date: "2026-12-30",
+            notes: "",
+            subtasks: [],
+            pomodoro_count: 1u64,
+            pomodoro_estimate: 1u64,
+        },
+    ]
+
+    let md: str = serialize_tasks_file(tasks)
+    assert md.contains("type: tasks")
+    assert md.contains("- [ ] Ship Canopy v1 [priority:: high] [due:: 2027-01-15] [time:: 17:00] [repeat:: weekly] #blood #shipping")
+    assert md.contains("  - [x] Write parser")
+    assert md.contains("  > Verify markdown roundtrip")
+
+    let parsed: Vec<TaskItem> = parse_tasks_file(md)
+    assert parsed == tasks
+}
+
+test "custom list markdown round-trip (separate from tasks)" {
+    let list: CustomList = CustomList {
+        id: "groceries",
+        name: "Groceries",
+        description: "Weekly market run",
+        color: "#5c7461",
+        order: 0u64,
+        items: [
+            CustomListItem { id: "li_1", text: "Coffee beans", done: false, note: "Light roast whole bean" },
+            CustomListItem { id: "li_2", text: "Oat milk", done: true, note: "" },
+        ],
+    }
+
+    let md: str = serialize_custom_list(list)
+    assert md.contains("type: custom-list")
+    assert md.contains("- [ ] Coffee beans")
+    assert md.contains("  > Light roast whole bean")
+    assert md.contains("- [x] Oat milk")
+
+    let parsed: CustomList = parse_custom_list(md, "fallback")
+    assert parsed == list
+}
+
+test "simple calendar event markdown round-trip" {
+    let ev: CalendarEvent = CalendarEvent {
+        id: "evt_flight_ac104",
+        title: "Flight to Toronto (AC 104)",
+        date: "2027-01-04",
+        end_date: "2027-01-04",
+        start_time: "08:15",
+        end_time: "15:50",
+        all_day: false,
+        color: "#5f7282",
+        recurrence: "none",
+        notes: "Depart YVR, arrive YYZ. Carry-on only.",
+    }
+    let md: str = serialize_event(ev)
+    assert md.contains("type: event")
+    let parsed: CalendarEvent = parse_event(md, "fallback")
+    assert parsed == ev
+}
+
+test "pomodoro markdown round-trip" {
+    let cfg: PomodoroConfig = PomodoroConfig {
+        work_minutes: 30u64,
+        short_break_minutes: 6u64,
+        long_break_minutes: 20u64,
+        sessions_before_long_break: 4u64,
+        auto_start_breaks: true,
+        sound_enabled: false,
+    }
+    let sessions: Vec<PomodoroSession> = [
+        PomodoroSession {
+            id: "p_1",
+            date: "2026-12-30",
+            start_time: "14:05",
+            mode: "focus",
+            duration_minutes: 30u64,
+            task_id: "t_100",
+            task_title: "Ship Canopy v1",
+            completed: true,
+        },
+    ]
+    let md: str = serialize_pomodoro_file(cfg, sessions)
+    assert md.contains("[[tasks|Ship Canopy v1]]")
+    let parsed: PomodoroFileData = parse_pomodoro_file(md)
+    assert parsed.config == cfg
+    assert parsed.sessions.len() == 1u64
+    assert parsed.sessions[0u64] == sessions[0u64]
+}
+
+test "recurrence date advancement handles weekends and months" {
+    assert next_recurrence_date("2026-12-30", "daily") == "2026-12-31"
+    assert next_recurrence_date("2026-12-30", "weekly") == "2027-01-06"
+    assert next_recurrence_date("2027-01-31", "monthly") == "2027-02-28"
+    assert next_recurrence_date("2027-01-01", "weekdays") == "2027-01-04"
+}
+
+test "tasks vs custom lists separation, git sync, and HTTP loopback API" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-test-")?
+        defer { tmp.close() ?? () }
+
+        let remote_dir: str = std.path.join(tmp.path(), "remote.git")
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        std.sys.Fs.make_dir_all(remote_dir)?
+        std.sys.Fs.make_dir_all(repo_dir)?
+
+        let bare: GitCmdResult = run_git(remote_dir, ["init", "--bare", "-b", "main"], 10u64)
+        assert bare.ok
+
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            subfolder: "",
+            auto_sync_minutes: 0u64,
+            commit_message_prefix: "vault backup",
+            pull_before_push: true,
+        }
+
+        assert git_init_repo(cfg).ok
+        assert git_set_remote(cfg, remote_dir).ok
+        seed_vault_if_empty(cfg)?
+
+        // Create a recurring task in tasks.md and a separate Custom List in lists/packing.md
+        let created_task: TaskItem = create_task(cfg, TaskDraft {
+            title: "Weekly review",
+            due_date: "2027-01-04",
+            priority: "high",
+            recurrence: "weekly",
+        })?
+        let packing: CustomList = create_custom_list(cfg, CustomListDraft {
+            name: "Packing",
+            description: "Weekend trip",
+            color: "#5f7282",
+        })?
+        let item1: CustomListItem = add_custom_list_item(cfg, packing.id, CustomListItemDraft { text: "Passport", done: true })?
+        let _item2: CustomListItem = add_custom_list_item(cfg, packing.id, CustomListItemDraft { text: "Charger", done: false })?
+        assert item1.done
+
+        // Verify tasks.md and lists/packing.md stay strictly separate
+        assert load_all_tasks(cfg).len() == 1u64
+        let loaded_packing: CustomList = load_custom_list(cfg, packing.id)?
+        assert loaded_packing.items.len() == 2u64
+
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg.clone(),
+            sync: SyncRecord {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide { StateStore.Shared(s2), TasksHttpApp, http.Call.Loopback } {
+            let state_resp: http.Response = http.call(http.Method.Get, "/api/state")
+            assert state_resp.status == 200u16
+
+            let toggle_resp: http.Response = http.call(http.Method.Post, "/api/tasks/${created_task.id}/toggle")
+            assert toggle_resp.status == 200u16
+            assert load_all_tasks(cfg).len() == 2u64
+
+            let clear_resp: http.Response = http.call(http.Method.Post, "/api/lists/${packing.id}/clear-done")
+            assert clear_resp.status == 200u16
+            assert load_custom_list(cfg, packing.id)?.items.len() == 1u64
+
+            let sync_resp: http.Response = http.call(http.Method.Post, "/api/git/sync")
+            assert sync_resp.status == 200u16
+            let status_after: GitStatus = inspect_git_status(cfg, SyncRecord {})
+            assert status_after.dirty_count == 0u64
+        }
+    }
+}

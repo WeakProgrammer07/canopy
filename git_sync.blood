@@ -1,0 +1,348 @@
+namespace canopy
+
+// Local git CLI runner modeled directly after Obsidian Git.
+
+pub struct GitCmdResult {
+    pub ok: bool,
+    pub code: u8,
+    pub stdout: str,
+    pub stderr: str,
+}
+
+pub fn run_git(repo_path: str, args: Vec<str>, timeout_sec: u64) -> GitCmdResult needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    for i in 0u64..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    if !repo_path.trim().is_empty() {
+        std.sys.in_dir(mut cmd, repo_path)
+    }
+    if timeout_sec > 0u64 {
+        std.sys.timeout(mut cmd, timeout_sec * 1_000_000_000u64)
+    }
+
+    let res: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    match res {
+        .Ok(out) => {
+            let code: u8 = match out.status {
+                std.sys.Exit.Code { code } => code,
+                _ => 1u8,
+            }
+            let ok: bool = code == 0u8 && !out.timed_out
+            let stderr_msg: str = if out.timed_out {
+                "git command timed out"
+            } else {
+                out.stderr.trim()
+            }
+            GitCmdResult {
+                ok: ok,
+                code: code,
+                stdout: out.stdout.trim(),
+                stderr: stderr_msg,
+            }
+        },
+        .Err(err) => GitCmdResult {
+            ok: false,
+            code: 1u8,
+            stdout: "",
+            stderr: "Failed to run git: ${std.sys.IoKind.message(err.kind)}",
+        },
+    }
+}
+
+priv fn git_stage_target(cfg: AppConfig) -> str {
+    let sub: str = sanitize_subfolder(cfg.subfolder)
+    if sub.is_empty() { "." } else { sub }
+}
+
+pub fn inspect_git_status(cfg: AppConfig, sync_rec: SyncRecord) -> GitStatus needs { std.sys.Process, std.sys.Fs } {
+    let repo: str = cfg.repo_path.trim()
+    let sub: str = sanitize_subfolder(cfg.subfolder)
+    let status: GitStatus = GitStatus {
+        is_git_repo: false,
+        repo_path: repo.clone(),
+        subfolder: sub.clone(),
+        branch: "",
+        remote_name: "origin",
+        remote_url: "",
+        has_remote: false,
+        dirty_count: 0u64,
+        dirty_files: [],
+        ahead: 0u64,
+        behind: 0u64,
+        has_conflicts: false,
+        last_sync_at: sync_rec.last_sync_at.clone(),
+        last_sync_ok: sync_rec.last_sync_ok,
+        last_sync_message: sync_rec.last_sync_message.clone(),
+        recent_commits: [],
+    }
+
+    if repo.is_empty() {
+        return status
+    }
+    let repo_exists: bool = std.sys.Fs.exists(repo) catch { std.sys.IoError { .. } => false }
+    if !repo_exists {
+        return status
+    }
+
+    let check: GitCmdResult = run_git(repo, ["rev-parse", "--is-inside-work-tree"], 5u64)
+    if !check.ok || check.stdout != "true" {
+        return status
+    }
+    status.is_git_repo = true
+
+    // Branch name (works even before first commit via symbolic-ref)
+    let br: GitCmdResult = run_git(repo, ["symbolic-ref", "--short", "HEAD"], 5u64)
+    if br.ok && !br.stdout.is_empty() {
+        status.branch = br.stdout
+    } else {
+        let br2: GitCmdResult = run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"], 5u64)
+        status.branch = if br2.ok { br2.stdout } else { "main" }
+    }
+
+    // Remote URL
+    let rem: GitCmdResult = run_git(repo, ["remote", "get-url", "origin"], 5u64)
+    if rem.ok && !rem.stdout.is_empty() {
+        status.has_remote = true
+        status.remote_url = rem.stdout
+    }
+
+    // Porcelain status (scoped to subfolder when configured so unrelated vault files stay quiet)
+    let st_args: Vec<str> = ["status", "--porcelain"]
+    if !sub.is_empty() {
+        st_args.push("--")
+        st_args.push(sub)
+    }
+    let st: GitCmdResult = run_git(repo, st_args, 5u64)
+    if st.ok && !st.stdout.is_empty() {
+        let lines: Vec<str> = st.stdout.lines()
+        for i in 0u64..lines.len() {
+            let line: str = lines[i].clone()
+            if line.trim().is_empty() {
+                continue
+            }
+            status.dirty_count += 1u64
+            if line.starts_with("UU") || line.starts_with("AA") || line.starts_with("DD") || line.starts_with("UD") || line.starts_with("DU") {
+                status.has_conflicts = true
+            }
+            if status.dirty_files.len() < 25u64 {
+                status.dirty_files.push(line)
+            }
+        }
+    }
+
+    // Ahead / behind upstream
+    let ab: GitCmdResult = run_git(repo, ["rev-list", "--left-right", "--count", "@{u}...HEAD"], 5u64)
+    if ab.ok && !ab.stdout.is_empty() {
+        let norm: str = ab.stdout.replace("\t", " ")
+        let parts: Vec<str> = norm.split(" ")
+        let nums: Vec<u64> = []
+        for i in 0u64..parts.len() {
+            let p: str = parts[i].trim()
+            if !p.is_empty() {
+                let parsed: u64 = std.num.parse_u64(p) catch {
+                    std.Malformed { .. } => 0u64,
+                    std.Overflow { .. } => 0u64,
+                }
+                nums.push(parsed)
+            }
+        }
+        if nums.len() >= 2u64 {
+            status.behind = nums[0u64]
+            status.ahead = nums[1u64]
+        }
+    }
+
+    // Recent commits
+    let log_args: Vec<str> = ["log", "-n", "8", "--pretty=format:%h\t%cs %ad\t%s", "--date=format:%H:%M"]
+    let lg: GitCmdResult = run_git(repo, log_args, 5u64)
+    if lg.ok && !lg.stdout.is_empty() {
+        let lines: Vec<str> = lg.stdout.lines()
+        for i in 0u64..lines.len() {
+            let parts: Vec<str> = lines[i].split("\t")
+            if parts.len() >= 3u64 {
+                status.recent_commits.push(CommitInfo {
+                    hash: parts[0u64].clone(),
+                    date: parts[1u64].clone(),
+                    message: parts[2u64].clone(),
+                })
+            }
+        }
+    }
+
+    status
+}
+
+pub fn git_init_repo(cfg: AppConfig) -> GitCmdResult needs { std.sys.Process, std.sys.Fs } {
+    let repo: str = cfg.repo_path.trim()
+    if repo.is_empty() {
+        return GitCmdResult { ok: false, code: 1u8, stdout: "", stderr: "Repository path is empty" }
+    }
+    let mk: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(repo)
+    if mk is .Err(e) {
+        return GitCmdResult { ok: false, code: 1u8, stdout: "", stderr: "Cannot create directory: ${std.sys.IoKind.message(e.kind)}" }
+    }
+    let res: GitCmdResult = run_git(repo, ["init", "-b", "main"], 10u64)
+    if res.ok {
+        return res
+    }
+    run_git(repo, ["init"], 10u64)
+}
+
+pub fn git_set_remote(cfg: AppConfig, remote_url: str) -> GitCmdResult needs { std.sys.Process } {
+    let repo: str = cfg.repo_path.trim()
+    let url: str = remote_url.trim()
+    if repo.is_empty() {
+        return GitCmdResult { ok: false, code: 1u8, stdout: "", stderr: "Repository path is empty" }
+    }
+    if url.is_empty() {
+        let rm: GitCmdResult = run_git(repo, ["remote", "remove", "origin"], 5u64)
+        return GitCmdResult { ok: true, code: 0u8, stdout: rm.stdout, stderr: "" }
+    }
+    let existing: GitCmdResult = run_git(repo, ["remote", "get-url", "origin"], 5u64)
+    if existing.ok {
+        run_git(repo, ["remote", "set-url", "origin", url], 5u64)
+    } else {
+        run_git(repo, ["remote", "add", "origin", url], 5u64)
+    }
+}
+
+pub fn git_pull(cfg: AppConfig) -> GitCmdResult needs { std.sys.Process } {
+    let repo: str = cfg.repo_path.trim()
+    let rem: GitCmdResult = run_git(repo, ["remote", "get-url", "origin"], 5u64)
+    if !rem.ok || rem.stdout.is_empty() {
+        return GitCmdResult {
+            ok: false,
+            code: 1u8,
+            stdout: "",
+            stderr: "No GitHub remote ('origin') configured yet. Add one in Settings to pull & push.",
+        }
+    }
+    run_git(repo, ["pull", "--rebase", "--autostash"], 25u64)
+}
+
+pub fn git_commit_changes(cfg: AppConfig, custom_message: str) -> GitCmdResult needs { std.sys.Process, std.sys.Clock } {
+    let repo: str = cfg.repo_path.trim()
+    let target: str = git_stage_target(cfg)
+    let add_res: GitCmdResult = run_git(repo, ["add", "-A", "--", target], 10u64)
+    if !add_res.ok {
+        return add_res
+    }
+
+    // Check whether anything is staged
+    let diff_res: GitCmdResult = run_git(repo, ["diff", "--cached", "--quiet"], 5u64)
+    if diff_res.ok {
+        return GitCmdResult { ok: true, code: 0u8, stdout: "Working tree clean — nothing new to commit.", stderr: "" }
+    }
+
+    let prefix: str = if cfg.commit_message_prefix.trim().is_empty() {
+        "vault backup"
+    } else {
+        cfg.commit_message_prefix.trim()
+    }
+    let msg: str = if custom_message.trim().is_empty() {
+        "${prefix}: ${now_local_stamp()}"
+    } else {
+        custom_message.trim()
+    }
+
+    let commit_res: GitCmdResult = run_git(repo, ["commit", "-m", msg.clone()], 10u64)
+    if !commit_res.ok {
+        // Fallback if user has not configured git user.name/email locally
+        let fallback_res: GitCmdResult = run_git(repo, [
+            "-c", "user.name=Canopy",
+            "-c", "user.email=canopy@local",
+            "commit", "-m", msg,
+        ], 10u64)
+        return fallback_res
+    }
+    commit_res
+}
+
+pub fn git_push(cfg: AppConfig) -> GitCmdResult needs { std.sys.Process } {
+    let repo: str = cfg.repo_path.trim()
+    let rem: GitCmdResult = run_git(repo, ["remote", "get-url", "origin"], 5u64)
+    if !rem.ok || rem.stdout.is_empty() {
+        return GitCmdResult {
+            ok: true,
+            code: 0u8,
+            stdout: "Committed locally (no remote 'origin' configured yet).",
+            stderr: "",
+        }
+    }
+    let br: GitCmdResult = run_git(repo, ["symbolic-ref", "--short", "HEAD"], 5u64)
+    let branch_name: str = if br.ok && !br.stdout.is_empty() { br.stdout } else { "main" }
+    run_git(repo, ["push", "-u", "origin", branch_name], 25u64)
+}
+
+// Full Obsidian-Git-style sync: stage subfolder -> commit -> pull --rebase -> push
+pub fn git_sync_full(cfg: AppConfig, custom_message: str) -> GitCmdResult needs { std.sys.Process, std.sys.Clock } {
+    let repo: str = cfg.repo_path.trim()
+    let check: GitCmdResult = run_git(repo, ["rev-parse", "--is-inside-work-tree"], 5u64)
+    if !check.ok || check.stdout != "true" {
+        return GitCmdResult {
+            ok: false,
+            code: 1u8,
+            stdout: "",
+            stderr: "Configured folder is not a Git repository yet. Initialize it in Settings.",
+        }
+    }
+
+    let c_res: GitCmdResult = git_commit_changes(cfg, custom_message)
+    if !c_res.ok {
+        return c_res
+    }
+
+    let rem: GitCmdResult = run_git(repo, ["remote", "get-url", "origin"], 5u64)
+    if !rem.ok || rem.stdout.is_empty() {
+        return GitCmdResult {
+            ok: true,
+            code: 0u8,
+            stdout: c_res.stdout,
+            stderr: "",
+        }
+    }
+
+    let combined_out: str = c_res.stdout
+    if cfg.pull_before_push {
+        let p_res: GitCmdResult = run_git(repo, ["pull", "--rebase", "--autostash"], 25u64)
+        if !p_res.ok {
+            // If remote branch doesn't exist yet on brand new GitHub repo, proceed to initial push
+            let is_no_tracking: bool = p_res.stderr.contains("no tracking information")
+                || p_res.stderr.contains("couldn't find remote ref")
+                || p_res.stderr.contains("does not appear to be a git repository") == false && p_res.stderr.contains("There is no tracking")
+            if !is_no_tracking {
+                return GitCmdResult {
+                    ok: false,
+                    code: p_res.code,
+                    stdout: combined_out,
+                    stderr: "Pull failed: ${p_res.stderr}",
+                }
+            }
+        } else if !p_res.stdout.is_empty() {
+            if !combined_out.is_empty() { combined_out.push("\n") }
+            combined_out.push(p_res.stdout)
+        }
+    }
+
+    let push_res: GitCmdResult = git_push(cfg)
+    if !push_res.ok {
+        return GitCmdResult {
+            ok: false,
+            code: push_res.code,
+            stdout: combined_out,
+            stderr: "Push failed: ${push_res.stderr}",
+        }
+    }
+    if !push_res.stdout.is_empty() {
+        if !combined_out.is_empty() { combined_out.push("\n") }
+        combined_out.push(push_res.stdout)
+    }
+
+    GitCmdResult {
+        ok: true,
+        code: 0u8,
+        stdout: if combined_out.is_empty() { "Synced with GitHub." } else { combined_out },
+        stderr: "",
+    }
+}

@@ -1,0 +1,646 @@
+namespace canopy
+
+// Vault storage layer:
+//   tasks.md            -> Actionable Tasks (due dates, priorities, recurrence, subtasks)
+//   lists/<slug>.md     -> Simple Custom Lists (uncluttered checklists)
+//   events/<id>.md      -> Simple Calendar Events
+//   pomodoro/sessions.md -> Timer preferences and focus session log
+
+pub fn vault_root(cfg: AppConfig) -> str {
+    let sub: str = sanitize_subfolder(cfg.subfolder)
+    if sub.is_empty() {
+        cfg.repo_path
+    } else {
+        std.path.join(cfg.repo_path, sub)
+    }
+}
+
+pub fn tasks_file_path(cfg: AppConfig) -> str {
+    std.path.join(vault_root(cfg), "tasks.md")
+}
+
+pub fn lists_dir(cfg: AppConfig) -> str {
+    std.path.join(vault_root(cfg), "lists")
+}
+
+pub fn events_dir(cfg: AppConfig) -> str {
+    std.path.join(vault_root(cfg), "events")
+}
+
+pub fn pomodoro_file_path(cfg: AppConfig) -> str {
+    std.path.join(std.path.join(vault_root(cfg), "pomodoro"), "sessions.md")
+}
+
+pub fn list_file_path(cfg: AppConfig, list_id: str) -> str {
+    let clean: str = sanitize_id(list_id)
+    std.path.join(lists_dir(cfg), "${clean}.md")
+}
+
+pub fn event_file_path(cfg: AppConfig, event_id: str) -> str {
+    let clean: str = sanitize_id(event_id)
+    std.path.join(events_dir(cfg), "${clean}.md")
+}
+
+pub fn ensure_vault_dirs(cfg: AppConfig) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(lists_dir(cfg))?
+    std.sys.Fs.make_dir_all(events_dir(cfg))?
+    std.sys.Fs.make_dir_all(std.path.join(vault_root(cfg), "pomodoro"))?
+}
+
+pub fn load_app_config(config_path: str, default_repo: str, default_subfolder: str) -> AppConfig needs { std.sys.Fs } {
+    let fallback: AppConfig = AppConfig {
+        repo_path: default_repo.clone(),
+        subfolder: sanitize_subfolder(default_subfolder),
+        auto_sync_minutes: 0u64,
+        commit_message_prefix: "vault backup",
+        pull_before_push: true,
+    }
+    let has_file: bool = std.sys.Fs.exists(config_path) catch { std.sys.IoError { .. } => false }
+    if !has_file {
+        return fallback
+    }
+    let text: str = std.sys.Fs.read_text(config_path) catch {
+        std.sys.IoError { .. } => return fallback,
+        std.Malformed { .. } => return fallback,
+    }
+    let parsed: AppConfig = std.json.decode<AppConfig>(text) catch {
+        std.json.Bad { .. } => return fallback,
+    }
+    if parsed.repo_path.trim().is_empty() {
+        parsed.repo_path = default_repo.clone()
+    }
+    parsed.subfolder = sanitize_subfolder(parsed.subfolder)
+    parsed
+}
+
+pub fn save_app_config(config_path: str, cfg: AppConfig) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let encoded: str = std.json.encode(cfg)
+    let pretty: str = std.json.format_pretty(encoded) catch { std.json.Bad { .. } => encoded }
+    std.sys.write_text(config_path, pretty)?
+}
+
+// Create initial vault files only if tasks.md does not exist yet.
+pub fn seed_vault_if_empty(cfg: AppConfig) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_vault_dirs(cfg)?
+    let tpath: str = tasks_file_path(cfg)
+    let has_tasks: bool = std.sys.Fs.exists(tpath) catch { std.sys.IoError { .. } => false }
+    if !has_tasks {
+        save_all_tasks(cfg, [])?
+    }
+    let ppath: str = pomodoro_file_path(cfg)
+    let has_pomo: bool = std.sys.Fs.exists(ppath) catch { std.sys.IoError { .. } => false }
+    if !has_pomo {
+        save_pomodoro_file(cfg, PomodoroConfig {}, [])?
+    }
+}
+
+// =========================================================================
+// Tasks CRUD (`tasks.md`)
+// =========================================================================
+
+pub fn load_all_tasks(cfg: AppConfig) -> Vec<TaskItem> needs { std.sys.Fs } {
+    let path: str = tasks_file_path(cfg)
+    let exists: bool = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return []
+    }
+    let raw_bytes: Vec<u8> = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return [],
+    }
+    parse_tasks_file(std.text.from_utf8_lossy(raw_bytes))
+}
+
+pub fn save_all_tasks(cfg: AppConfig, tasks: Vec<TaskItem>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_vault_dirs(cfg)?
+    std.sys.write_text(tasks_file_path(cfg), serialize_tasks_file(tasks))?
+}
+
+priv fn normalize_subtasks(subs: Vec<Subtask>, task_id: str) -> Vec<Subtask> {
+    let out: Vec<Subtask> = []
+    for i in 0u64..subs.len() {
+        let st: Subtask = subs[i].clone()
+        let title: str = st.title.trim()
+        if title.is_empty() {
+            continue
+        }
+        let sid: str = if st.id.trim().is_empty() {
+            "st_${task_id}_${i + 1u64}"
+        } else {
+            sanitize_id(st.id)
+        }
+        out.push(Subtask { id: sid, title: title, done: st.done })
+    }
+    out
+}
+
+pub fn create_task(cfg: AppConfig, draft: TaskDraft) -> TaskItem needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let tasks: Vec<TaskItem> = load_all_tasks(cfg)
+    let tid: str = generate_id("t")
+    let completed: str = if draft.done && draft.completed_date.trim().is_empty() {
+        today_iso_date()
+    } else {
+        draft.completed_date.trim()
+    }
+    let item: TaskItem = TaskItem {
+        id: tid.clone(),
+        title: if draft.title.trim().is_empty() { "Untitled task" } else { draft.title.trim() },
+        done: draft.done,
+        due_date: draft.due_date.trim(),
+        due_time: draft.due_time.trim(),
+        priority: if draft.priority.trim().is_empty() { "none" } else { draft.priority.trim() },
+        tags: draft.tags.clone(),
+        recurrence: if draft.recurrence.trim().is_empty() { "none" } else { draft.recurrence.trim() },
+        completed_date: completed,
+        notes: draft.notes.clone(),
+        subtasks: normalize_subtasks(draft.subtasks, tid),
+        pomodoro_count: draft.pomodoro_count,
+        pomodoro_estimate: draft.pomodoro_estimate,
+    }
+    tasks.push(item.clone())
+    save_all_tasks(cfg, tasks)?
+    item
+}
+
+pub fn update_task(cfg: AppConfig, task_id: str, draft: TaskDraft) -> TaskItem needs { std.sys.Fs, std.sys.Clock } fails { std.NotFound, std.sys.IoError } {
+    let tasks: Vec<TaskItem> = load_all_tasks(cfg)
+    let found: bool = false
+    let updated_item: TaskItem = TaskItem {}
+    let next_tasks: Vec<TaskItem> = []
+    for i in 0u64..tasks.len() {
+        if tasks[i].id == task_id {
+            let completed: str = if draft.done {
+                if draft.completed_date.trim().is_empty() { today_iso_date() } else { draft.completed_date.trim() }
+            } else {
+                ""
+            }
+            let item: TaskItem = TaskItem {
+                id: task_id.clone(),
+                title: if draft.title.trim().is_empty() { tasks[i].title.clone() } else { draft.title.trim() },
+                done: draft.done,
+                due_date: draft.due_date.trim(),
+                due_time: draft.due_time.trim(),
+                priority: if draft.priority.trim().is_empty() { "none" } else { draft.priority.trim() },
+                tags: draft.tags.clone(),
+                recurrence: if draft.recurrence.trim().is_empty() { "none" } else { draft.recurrence.trim() },
+                completed_date: completed,
+                notes: draft.notes.clone(),
+                subtasks: normalize_subtasks(draft.subtasks, task_id),
+                pomodoro_count: draft.pomodoro_count,
+                pomodoro_estimate: draft.pomodoro_estimate,
+            }
+            updated_item = item.clone()
+            next_tasks.push(move item)
+            found = true
+        } else {
+            next_tasks.push(tasks[i].clone())
+        }
+    }
+    if !found {
+        fail std.NotFound {}
+    }
+    save_all_tasks(cfg, next_tasks)?
+    updated_item
+}
+
+pub fn toggle_task(cfg: AppConfig, task_id: str) -> TaskItem needs { std.sys.Fs, std.sys.Clock } fails { std.NotFound, std.sys.IoError } {
+    let tasks: Vec<TaskItem> = load_all_tasks(cfg)
+    let found: bool = false
+    let toggled_item: TaskItem = TaskItem {}
+    let next_tasks: Vec<TaskItem> = []
+
+    for i in 0u64..tasks.len() {
+        if tasks[i].id == task_id {
+            let current: TaskItem = tasks[i].clone()
+            let now_done: bool = !current.done
+            let today: str = today_iso_date()
+            current.done = now_done
+            current.completed_date = if now_done { today.clone() } else { "" }
+
+            let spawned_opt: Option<TaskItem> = .None
+            if now_done && !current.recurrence.is_empty() && current.recurrence != "none" {
+                let base: str = if current.due_date.is_empty() { today.clone() } else { current.due_date.clone() }
+                let next_due: str = next_recurrence_date(base, current.recurrence)
+                if !next_due.is_empty() {
+                    let reset_subs: Vec<Subtask> = []
+                    let next_id: str = generate_id("t")
+                    for si in 0u64..current.subtasks.len() {
+                        reset_subs.push(Subtask {
+                            id: "st_${next_id}_${si + 1u64}",
+                            title: current.subtasks[si].title.clone(),
+                            done: false,
+                        })
+                    }
+                    let next_task: TaskItem = TaskItem {
+                        id: next_id,
+                        title: current.title.clone(),
+                        done: false,
+                        due_date: next_due,
+                        due_time: current.due_time.clone(),
+                        priority: current.priority.clone(),
+                        tags: current.tags.clone(),
+                        recurrence: current.recurrence.clone(),
+                        completed_date: "",
+                        notes: current.notes.clone(),
+                        subtasks: move reset_subs,
+                        pomodoro_count: 0u64,
+                        pomodoro_estimate: current.pomodoro_estimate,
+                    }
+                    current.recurrence = "none"
+                    spawned_opt = .Some(move next_task)
+                }
+            }
+
+            toggled_item = current.clone()
+            next_tasks.push(move current)
+            if spawned_opt is .Some(next_item) {
+                next_tasks.push(move next_item)
+            }
+            found = true
+        } else {
+            next_tasks.push(tasks[i].clone())
+        }
+    }
+
+    if !found {
+        fail std.NotFound {}
+    }
+    save_all_tasks(cfg, next_tasks)?
+    toggled_item
+}
+
+pub fn delete_task(cfg: AppConfig, task_id: str) needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let tasks: Vec<TaskItem> = load_all_tasks(cfg)
+    let found: bool = false
+    let kept: Vec<TaskItem> = []
+    for i in 0u64..tasks.len() {
+        if tasks[i].id == task_id {
+            found = true
+        } else {
+            kept.push(tasks[i].clone())
+        }
+    }
+    if !found {
+        fail std.NotFound {}
+    }
+    save_all_tasks(cfg, kept)?
+}
+
+pub fn increment_task_pomodoro(cfg: AppConfig, task_id: str) needs { std.sys.Fs } {
+    if task_id.trim().is_empty() {
+        return
+    }
+    let tasks: Vec<TaskItem> = load_all_tasks(cfg)
+    let changed: bool = false
+    let updated: Vec<TaskItem> = []
+    for i in 0u64..tasks.len() {
+        let item: TaskItem = tasks[i].clone()
+        if item.id == task_id {
+            item.pomodoro_count += 1u64
+            changed = true
+        }
+        updated.push(move item)
+    }
+    if changed {
+        let _saved: Result<(), std.sys.IoError> = try save_all_tasks(cfg, updated)
+    }
+}
+
+// =========================================================================
+// Custom Lists CRUD (`lists/<slug>.md`)
+// =========================================================================
+
+pub fn load_all_lists(cfg: AppConfig) -> Vec<CustomList> needs { std.sys.Fs } {
+    let dir: str = lists_dir(cfg)
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let lists: Vec<CustomList> = []
+    for i in 0u64..entries.len() {
+        let e: std.sys.DirEntry = entries[i].clone()
+        if e.kind == std.sys.FileKind.File && e.name.ends_with(".md") {
+            let full_path: str = std.path.join(dir, e.name)
+            let fallback_id: str = safe_slice(e.name, 0u64, e.name.len() - 3u64)
+            let bytes_res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(full_path)
+            if bytes_res is .Ok(raw_bytes) {
+                let content: str = std.text.from_utf8_lossy(raw_bytes)
+                lists.push(parse_custom_list(content, fallback_id))
+            }
+        }
+    }
+    lists.sort_by({ a, b =>
+        if a.order < b.order {
+            Ordering.Less
+        } else if a.order > b.order {
+            Ordering.Greater
+        } else if a.name < b.name {
+            Ordering.Less
+        } else if a.name > b.name {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    lists
+}
+
+pub fn load_custom_list(cfg: AppConfig, list_id: str) -> CustomList needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let path: str = list_file_path(cfg, list_id)
+    let exists: bool = std.sys.Fs.exists(path)?
+    if !exists {
+        fail std.NotFound {}
+    }
+    let raw_bytes: Vec<u8> = std.sys.Fs.read(path)?
+    parse_custom_list(std.text.from_utf8_lossy(raw_bytes), sanitize_id(list_id))
+}
+
+pub fn save_custom_list(cfg: AppConfig, list: CustomList) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_vault_dirs(cfg)?
+    std.sys.write_text(list_file_path(cfg, list.id), serialize_custom_list(list))?
+}
+
+pub fn create_custom_list(cfg: AppConfig, draft: CustomListDraft) -> CustomList needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_vault_dirs(cfg)?
+    let base_id: str = slugify(draft.name)
+    let id: str = base_id.clone()
+    let suffix: u64 = 2u64
+    while (std.sys.Fs.exists(list_file_path(cfg, id)) catch { std.sys.IoError { .. } => false }) {
+        id = "${base_id}-${suffix}"
+        suffix += 1u64
+    }
+    let existing: Vec<CustomList> = load_all_lists(cfg)
+    let order: u64 = if draft.order == 99u64 { existing.len() } else { draft.order }
+    let list: CustomList = CustomList {
+        id: id,
+        name: if draft.name.trim().is_empty() { "Untitled List" } else { draft.name.trim() },
+        description: draft.description.trim(),
+        color: if draft.color.trim().is_empty() { "#5c7461" } else { draft.color.trim() },
+        order: order,
+        items: [],
+    }
+    save_custom_list(cfg, list)?
+    list
+}
+
+pub fn update_custom_list(cfg: AppConfig, list_id: str, draft: CustomListDraft) -> CustomList needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let list: CustomList = load_custom_list(cfg, list_id)?
+    if !draft.name.trim().is_empty() {
+        list.name = draft.name.trim()
+    }
+    list.description = draft.description.trim()
+    if !draft.color.trim().is_empty() {
+        list.color = draft.color.trim()
+    }
+    if draft.order != 99u64 {
+        list.order = draft.order
+    }
+    save_custom_list(cfg, list)?
+    list
+}
+
+pub fn delete_custom_list(cfg: AppConfig, list_id: str) needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let path: str = list_file_path(cfg, list_id)
+    let exists: bool = std.sys.Fs.exists(path)?
+    if !exists {
+        fail std.NotFound {}
+    }
+    std.sys.Fs.remove(path)?
+}
+
+pub fn add_custom_list_item(cfg: AppConfig, list_id: str, draft: CustomListItemDraft) -> CustomListItem needs { std.sys.Fs, std.sys.Clock } fails { std.NotFound, std.sys.IoError } {
+    let list: CustomList = load_custom_list(cfg, list_id)?
+    let item: CustomListItem = CustomListItem {
+        id: generate_id("li"),
+        text: if draft.text.trim().is_empty() { "Untitled item" } else { draft.text.trim() },
+        done: draft.done,
+        note: draft.note.trim(),
+    }
+    list.items.push(item.clone())
+    save_custom_list(cfg, list)?
+    item
+}
+
+pub fn update_custom_list_item(cfg: AppConfig, list_id: str, item_id: str, draft: CustomListItemDraft) -> CustomListItem needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let list: CustomList = load_custom_list(cfg, list_id)?
+    let found: bool = false
+    let updated: CustomListItem = CustomListItem {}
+    let next_items: Vec<CustomListItem> = []
+    for i in 0u64..list.items.len() {
+        if list.items[i].id == item_id {
+            let it: CustomListItem = CustomListItem {
+                id: item_id.clone(),
+                text: if draft.text.trim().is_empty() { list.items[i].text.clone() } else { draft.text.trim() },
+                done: draft.done,
+                note: draft.note.trim(),
+            }
+            updated = it.clone()
+            next_items.push(move it)
+            found = true
+        } else {
+            next_items.push(list.items[i].clone())
+        }
+    }
+    if !found {
+        fail std.NotFound {}
+    }
+    list.items = move next_items
+    save_custom_list(cfg, list)?
+    updated
+}
+
+pub fn delete_custom_list_item(cfg: AppConfig, list_id: str, item_id: str) needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let list: CustomList = load_custom_list(cfg, list_id)?
+    let found: bool = false
+    let kept: Vec<CustomListItem> = []
+    for i in 0u64..list.items.len() {
+        if list.items[i].id == item_id {
+            found = true
+        } else {
+            kept.push(list.items[i].clone())
+        }
+    }
+    if !found {
+        fail std.NotFound {}
+    }
+    list.items = move kept
+    save_custom_list(cfg, list)?
+}
+
+pub fn clear_done_custom_list_items(cfg: AppConfig, list_id: str) -> CustomList needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let list: CustomList = load_custom_list(cfg, list_id)?
+    let kept: Vec<CustomListItem> = []
+    for i in 0u64..list.items.len() {
+        if !list.items[i].done {
+            kept.push(list.items[i].clone())
+        }
+    }
+    list.items = move kept
+    save_custom_list(cfg, list)?
+    list
+}
+
+// =========================================================================
+// Simple Calendar Events CRUD (`events/<id>.md`)
+// =========================================================================
+
+pub fn load_all_events(cfg: AppConfig) -> Vec<CalendarEvent> needs { std.sys.Fs } {
+    let dir: str = events_dir(cfg)
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let events: Vec<CalendarEvent> = []
+    for i in 0u64..entries.len() {
+        let e: std.sys.DirEntry = entries[i].clone()
+        if e.kind == std.sys.FileKind.File && e.name.ends_with(".md") {
+            let full_path: str = std.path.join(dir, e.name)
+            let fallback_id: str = safe_slice(e.name, 0u64, e.name.len() - 3u64)
+            let bytes_res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(full_path)
+            if bytes_res is .Ok(raw_bytes) {
+                let content: str = std.text.from_utf8_lossy(raw_bytes)
+                events.push(parse_event(content, fallback_id))
+            }
+        }
+    }
+    events.sort_by({ a, b =>
+        if a.date < b.date {
+            Ordering.Less
+        } else if a.date > b.date {
+            Ordering.Greater
+        } else if a.start_time < b.start_time {
+            Ordering.Less
+        } else if a.start_time > b.start_time {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    events
+}
+
+pub fn save_event(cfg: AppConfig, ev: CalendarEvent) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_vault_dirs(cfg)?
+    std.sys.write_text(event_file_path(cfg, ev.id), serialize_event(ev))?
+}
+
+pub fn create_event(cfg: AppConfig, draft: EventDraft) -> CalendarEvent needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let id: str = generate_id("evt")
+    let title: str = if draft.title.trim().is_empty() { "Untitled event" } else { draft.title.trim() }
+    let date: str = if draft.date.trim().is_empty() { today_iso_date() } else { draft.date.trim() }
+    let ev: CalendarEvent = CalendarEvent {
+        id: id,
+        title: title,
+        date: date.clone(),
+        end_date: if draft.end_date.trim().is_empty() { date } else { draft.end_date.trim() },
+        start_time: draft.start_time.trim(),
+        end_time: draft.end_time.trim(),
+        all_day: draft.all_day,
+        color: if draft.color.trim().is_empty() { "#5c7461" } else { draft.color.trim() },
+        recurrence: if draft.recurrence.trim().is_empty() { "none" } else { draft.recurrence.trim() },
+        notes: draft.notes.clone(),
+    }
+    save_event(cfg, ev)?
+    ev
+}
+
+pub fn update_event(cfg: AppConfig, event_id: str, draft: EventDraft) -> CalendarEvent needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let clean_id: str = sanitize_id(event_id)
+    let path: str = event_file_path(cfg, clean_id)
+    let exists: bool = std.sys.Fs.exists(path)?
+    if !exists {
+        fail std.NotFound {}
+    }
+    let ev: CalendarEvent = CalendarEvent {
+        id: clean_id,
+        title: if draft.title.trim().is_empty() { "Untitled event" } else { draft.title.trim() },
+        date: draft.date.trim(),
+        end_date: if draft.end_date.trim().is_empty() { draft.date.trim() } else { draft.end_date.trim() },
+        start_time: draft.start_time.trim(),
+        end_time: draft.end_time.trim(),
+        all_day: draft.all_day,
+        color: if draft.color.trim().is_empty() { "#5c7461" } else { draft.color.trim() },
+        recurrence: if draft.recurrence.trim().is_empty() { "none" } else { draft.recurrence.trim() },
+        notes: draft.notes.clone(),
+    }
+    save_event(cfg, ev)?
+    ev
+}
+
+pub fn delete_event(cfg: AppConfig, event_id: str) needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let path: str = event_file_path(cfg, event_id)
+    let exists: bool = std.sys.Fs.exists(path)?
+    if !exists {
+        fail std.NotFound {}
+    }
+    std.sys.Fs.remove(path)?
+}
+
+// =========================================================================
+// Pomodoro Config & Sessions CRUD
+// =========================================================================
+
+pub fn load_pomodoro_file(cfg: AppConfig) -> PomodoroFileData needs { std.sys.Fs } {
+    let path: str = pomodoro_file_path(cfg)
+    let exists: bool = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return PomodoroFileData { config: PomodoroConfig {}, sessions: [] }
+    }
+    let raw_bytes: Vec<u8> = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return PomodoroFileData { config: PomodoroConfig {}, sessions: [] },
+    }
+    parse_pomodoro_file(std.text.from_utf8_lossy(raw_bytes))
+}
+
+pub fn save_pomodoro_file(cfg: AppConfig, pcfg: PomodoroConfig, sessions: Vec<PomodoroSession>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_vault_dirs(cfg)?
+    std.sys.write_text(pomodoro_file_path(cfg), serialize_pomodoro_file(pcfg, sessions))?
+}
+
+pub fn update_pomodoro_config(cfg: AppConfig, pcfg: PomodoroConfig) -> PomodoroConfig needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data: PomodoroFileData = load_pomodoro_file(cfg)
+    let clean: PomodoroConfig = PomodoroConfig {
+        work_minutes: if pcfg.work_minutes == 0u64 { 25u64 } else { pcfg.work_minutes },
+        short_break_minutes: if pcfg.short_break_minutes == 0u64 { 5u64 } else { pcfg.short_break_minutes },
+        long_break_minutes: if pcfg.long_break_minutes == 0u64 { 15u64 } else { pcfg.long_break_minutes },
+        sessions_before_long_break: if pcfg.sessions_before_long_break == 0u64 { 4u64 } else { pcfg.sessions_before_long_break },
+        auto_start_breaks: pcfg.auto_start_breaks,
+        sound_enabled: pcfg.sound_enabled,
+    }
+    save_pomodoro_file(cfg, clean, data.sessions)?
+    clean
+}
+
+pub fn record_pomodoro_session(cfg: AppConfig, draft: PomodoroSessionDraft) -> PomodoroSession needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let data: PomodoroFileData = load_pomodoro_file(cfg)
+    let session: PomodoroSession = PomodoroSession {
+        id: generate_id("p"),
+        date: if draft.date.trim().is_empty() { today_iso_date() } else { draft.date.trim() },
+        start_time: if draft.start_time.trim().is_empty() { now_local_time_hm() } else { draft.start_time.trim() },
+        mode: if draft.mode.trim().is_empty() { "focus" } else { draft.mode.trim() },
+        duration_minutes: if draft.duration_minutes == 0u64 { data.config.work_minutes } else { draft.duration_minutes },
+        task_id: draft.task_id.trim(),
+        task_title: draft.task_title.trim(),
+        completed: draft.completed,
+    }
+    let updated: Vec<PomodoroSession> = [session.clone()]
+    for i in 0u64..data.sessions.len() {
+        updated.push(data.sessions[i].clone())
+    }
+    save_pomodoro_file(cfg, data.config, updated)?
+
+    if session.mode == "focus" && session.completed && !session.task_id.is_empty() {
+        increment_task_pomodoro(cfg, session.task_id)
+    }
+    session
+}
+
+pub fn delete_pomodoro_session(cfg: AppConfig, session_id: str) needs { std.sys.Fs } fails { std.NotFound, std.sys.IoError } {
+    let data: PomodoroFileData = load_pomodoro_file(cfg)
+    let kept: Vec<PomodoroSession> = []
+    let found: bool = false
+    for i in 0u64..data.sessions.len() {
+        if data.sessions[i].id == session_id {
+            found = true
+        } else {
+            kept.push(data.sessions[i].clone())
+        }
+    }
+    if !found {
+        fail std.NotFound {}
+    }
+    save_pomodoro_file(cfg, data.config, kept)?
+}

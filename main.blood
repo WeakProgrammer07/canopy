@@ -1,0 +1,136 @@
+namespace canopy
+
+priv fn parse_port(raw: str, fallback: u16) -> u16 {
+    let n: u64 = std.num.parse_u64(raw.trim()) catch {
+        std.Malformed { .. } => return fallback,
+        std.Overflow { .. } => return fallback,
+    }
+    if n >= 1u64 && n <= 65535u64 {
+        n.to_u16()
+    } else {
+        fallback
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let port: u16 = match std.sys.Env.var("CANOPY_PORT") {
+            .Some(v) => parse_port(v, 8080u16),
+            .None => 8080u16,
+        }
+        let default_repo: str = match std.sys.Env.var("CANOPY_REPO") {
+            .Some(v) => v.trim(),
+            .None => std.sys.Fs.resolve("./vault") catch { std.sys.IoError { .. } => "./vault" },
+        }
+        let default_sub: str = std.sys.Env.var("CANOPY_SUBFOLDER") ?? ""
+        let web_dir: str = match std.sys.Env.var("CANOPY_WEB_DIR") {
+            .Some(v) => v.trim(),
+            .None => std.sys.Fs.resolve("./web") catch { std.sys.IoError { .. } => "./web" },
+        }
+        let config_path: str = match std.sys.Env.var("CANOPY_CONFIG") {
+            .Some(v) => v.trim(),
+            .None => std.sys.Fs.resolve("./.canopy-config.json") catch { std.sys.IoError { .. } => "./.canopy-config.json" },
+        }
+
+        let lan_mode: bool = match std.sys.Env.var("CANOPY_LAN") {
+            .Some(v) => v == "1" || v == "true",
+            .None => false,
+        }
+
+        // Allow quick CLI flags: --port N --repo PATH --subfolder SUB --lan
+        let args: Vec<str> = std.os.args()
+        let ai: u64 = 0u64
+        while ai < args.len() {
+            let a: str = args[ai]
+            if a == "--lan" {
+                lan_mode = true
+                ai += 1u64
+                continue
+            }
+            if a == "--port" && ai + 1u64 < args.len() {
+                port = parse_port(args[ai + 1u64], port)
+                ai += 2u64
+                continue
+            }
+            if a == "--repo" && ai + 1u64 < args.len() {
+                default_repo = args[ai + 1u64].trim()
+                ai += 2u64
+                continue
+            }
+            if a == "--subfolder" && ai + 1u64 < args.len() {
+                default_sub = args[ai + 1u64].trim()
+                ai += 2u64
+                continue
+            }
+            ai += 1u64
+        }
+
+        let cfg: AppConfig = load_app_config(config_path, default_repo, default_sub)
+        if std.sys.Env.var("CANOPY_REPO") is .Some(override_repo) {
+            if !override_repo.trim().is_empty() {
+                cfg.repo_path = override_repo.trim()
+            }
+        }
+        if std.sys.Env.var("CANOPY_SUBFOLDER") is .Some(override_sub) {
+            cfg.subfolder = sanitize_subfolder(override_sub)
+        }
+
+        ensure_vault_dirs(cfg)?
+        // Ensure default local vault is an initialized git repo so Obsidian-Git workflow works right away
+        let git_check: GitCmdResult = run_git(cfg.repo_path, ["rev-parse", "--is-inside-work-tree"], 5u64)
+        if !git_check.ok || git_check.stdout != "true" {
+            let _init: GitCmdResult = git_init_repo(cfg)
+        }
+        seed_vault_if_empty(cfg)?
+
+        // Make initial commit if repo has zero commits so git status/log works immediately
+        let head_check: GitCmdResult = run_git(cfg.repo_path, ["rev-parse", "--verify", "HEAD"], 5u64)
+        if !head_check.ok {
+            let _c: GitCmdResult = git_commit_changes(cfg, "vault init: Canopy workspace")
+        }
+
+        let initial_sync: SyncRecord = SyncRecord {
+            last_sync_at: now_local_stamp(),
+            last_sync_ms: now_wall_ms(),
+            last_sync_ok: true,
+            last_sync_message: "Vault loaded",
+        }
+        let shared_state: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: config_path,
+            web_dir: web_dir.clone(),
+            config: cfg.clone(),
+            sync: initial_sync,
+        })
+        defer std.sync.Shared.release_mutex(move shared_state)
+
+        let state_for_app: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared_state)
+        defer std.sync.Shared.release_mutex(move state_for_app)
+
+        let bind_label: str = if lan_mode { "0.0.0.0" } else { "127.0.0.1" }
+        std.sys.Stdio.eprintln("Canopy server listening at http://$bind_label:$port")
+        std.sys.Stdio.eprintln("  Vault repo : ${cfg.repo_path}")
+        if !cfg.subfolder.is_empty() {
+            std.sys.Stdio.eprintln("  Subfolder  : ${cfg.subfolder}")
+        }
+        std.sys.Stdio.eprintln("  Web assets : $web_dir")
+
+        provide { StateStore.Shared(state_for_app), TasksHttpApp } {
+            let listener: std.os.Fd = if lan_mode {
+                http.listen_on(http.ANY_ADDR, port)?
+            } else {
+                http.listen(port)?
+            }
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term])?
+            defer { std.sys.Signals.close(move signals) ?? () }
+            let opts: http.ServeOptions = http.ServeOptions {
+                tick_ms: .Some(15_000u64),
+                drain_ms: 2_000u64,
+            }
+            http.serve_on_signals(listener, signals, opts, { _ms =>
+                maybe_auto_sync_tick()
+                http.TickAction.Continue
+            })?
+        }
+    }
+}

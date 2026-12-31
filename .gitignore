@@ -1,0 +1,8 @@
+# Blood compiler artifacts
+.blood/
+canopy
+
+# Local runtime config & vault checkout
+.canopy-config.json
+vault/
+.DS_Store
