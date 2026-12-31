@@ -527,127 +527,47 @@ function renderSidebarAndNav() {
     li.className = 'sidebar-empty-hint';
     li.textContent = 'Click + to create a list';
     ul.appendChild(li);
-  } else {
-    for (const list of state.snapshot.lists) {
-      const li = document.createElement('li');
-      li.className = 'sidebar-list-row';
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const navKey = `list:${list.id}`;
-      btn.className = `nav-item${state.activeView === navKey ? ' is-active' : ''}`;
-
-      const dot = document.createElement('span');
-      dot.className = 'list-dot';
-      dot.style.background = list.color || '#5c7461';
-      dot.setAttribute('aria-hidden', 'true');
-
-      const label = document.createElement('span');
-      label.className = 'nav-label';
-      label.textContent = list.name;
-
-      const meta = document.createElement('span');
-      meta.className = 'nav-meta';
-      const openCount = (list.items || []).filter((it) => !it.done).length;
-      meta.textContent = openCount > 0 ? String(openCount) : '';
-
-      btn.append(dot, label, meta);
-      btn.addEventListener('click', () => setActiveView(navKey));
-
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'icon-btn sidebar-list-del';
-      delBtn.setAttribute('aria-label', `Delete list ${list.name}`);
-      delBtn.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-      delBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        confirmDeleteList(list);
-      });
-
-      li.append(btn, delBtn);
-      ul.appendChild(li);
-    }
+    return;
   }
 
-  renderSidebarWeekly();
-}
+  for (const list of state.snapshot.lists) {
+    const li = document.createElement('li');
+    li.className = 'sidebar-list-row';
 
-function renderSidebarWeekly() {
-  const host = document.getElementById('sidebar-weekly-list');
-  if (!host || !state.snapshot) return;
-  host.innerHTML = '';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const navKey = `list:${list.id}`;
+    btn.className = `nav-item${state.activeView === navKey ? ' is-active' : ''}`;
 
-  const today = todayPlainIso();
-  const startOffset = weekdayOfIso(today);
-  const weekStart = addDaysIso(today, -startOffset);
+    const dot = document.createElement('span');
+    dot.className = 'list-dot';
+    dot.style.background = list.color || '#5c7461';
+    dot.setAttribute('aria-hidden', 'true');
 
-  let renderedAny = false;
-  for (let i = 0; i < 7; i++) {
-    const iso = addDaysIso(weekStart, i);
-    const { events } = getItemsForDate(iso, { includeWeekly: true });
-    const isToday = iso === today;
-    if (events.length === 0 && !isToday) continue;
+    const label = document.createElement('span');
+    label.className = 'nav-label';
+    label.textContent = list.name;
 
-    renderedAny = true;
-    const d = parsePlainDate(iso);
-    const dayWrap = document.createElement('div');
-    dayWrap.className = `sidebar-week-day${isToday ? ' is-today' : ''}`;
+    const meta = document.createElement('span');
+    meta.className = 'nav-meta';
+    const openCount = (list.items || []).filter((it) => !it.done).length;
+    meta.textContent = openCount > 0 ? String(openCount) : '';
 
-    const head = document.createElement('button');
-    head.type = 'button';
-    head.className = 'sidebar-week-day-head';
-    head.textContent = isToday ? `${WEEKDAY_SHORT[i]} ${d.day} · Today` : `${WEEKDAY_SHORT[i]} ${d.day}`;
-    head.addEventListener('click', () => {
-      state.selectedDate = iso;
-      state.weeklyCursor = iso;
-      setActiveView('weekly');
+    btn.append(dot, label, meta);
+    btn.addEventListener('click', () => setActiveView(navKey));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'icon-btn sidebar-list-del';
+    delBtn.setAttribute('aria-label', `Delete list ${list.name}`);
+    delBtn.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      confirmDeleteList(list);
     });
-    dayWrap.appendChild(head);
 
-    if (events.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'sidebar-empty-hint';
-      empty.textContent = 'No classes or events';
-      dayWrap.appendChild(empty);
-    } else {
-      for (const ev of events) {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'sidebar-week-item';
-
-        const dot = document.createElement('span');
-        dot.className = 'list-dot';
-        dot.style.background = ev.color || '#5c7461';
-        dot.setAttribute('aria-hidden', 'true');
-        item.appendChild(dot);
-
-        if (ev.start_time && !ev.all_day) {
-          const time = document.createElement('span');
-          time.className = 'sidebar-week-time';
-          time.textContent = ev.start_time;
-          item.appendChild(time);
-        }
-
-        const title = document.createElement('span');
-        title.className = 'sidebar-week-title';
-        title.textContent = ev.title;
-        item.appendChild(title);
-
-        item.addEventListener('click', () => {
-          state.selectedDate = iso;
-          openEventDialog(ev);
-        });
-        dayWrap.appendChild(item);
-      }
-    }
-    host.appendChild(dayWrap);
-  }
-
-  if (!renderedAny) {
-    const empty = document.createElement('div');
-    empty.className = 'sidebar-empty-hint';
-    empty.textContent = 'Click + to add a class';
-    host.appendChild(empty);
+    li.append(btn, delBtn);
+    ul.appendChild(li);
   }
 }
 
@@ -2155,7 +2075,6 @@ function bindEvents() {
   });
 
   document.getElementById('btn-mobile-drawer').addEventListener('click', openMobileDrawer);
-  document.getElementById('btn-sidebar-add-weekly').addEventListener('click', () => openEventDialog(null, todayPlainIso(), 'weekly'));
   document.getElementById('btn-new-list').addEventListener('click', () => openListDialog(null));
   document.getElementById('btn-open-settings').addEventListener('click', openSettingsDialog);
   document.getElementById('mini-timer-pill').addEventListener('click', () => setActiveView('timer'));
