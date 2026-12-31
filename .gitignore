@@ -1,8 +1,11 @@
 # Blood compiler artifacts
 .blood/
 canopy
+canopy.exe
+canopy.pdb
 
 # Local runtime config & vault checkout
 .canopy-config.json
 vault/
 .DS_Store
+Thumbs.db

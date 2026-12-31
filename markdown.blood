@@ -70,11 +70,11 @@ pub fn sanitize_id(input: str) -> str {
 }
 
 pub fn sanitize_subfolder(raw: str) -> str {
-    let trimmed: str = raw.trim()
-    if trimmed.is_empty() {
+    let normalized: str = raw.trim().replace("\\", "/")
+    if normalized.is_empty() {
         return ""
     }
-    let parts: Vec<str> = trimmed.split("/")
+    let parts: Vec<str> = normalized.split("/")
     let clean: Vec<str> = []
     for i in 0u64..parts.len() {
         let seg: str = parts[i].trim()

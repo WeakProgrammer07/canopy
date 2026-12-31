@@ -29,16 +29,17 @@ pub fn run_git(repo_path: str, args: Vec<str>, timeout_sec: u64) -> GitCmdResult
                 _ => 1u8,
             }
             let ok: bool = code == 0u8 && !out.timed_out
-            let stderr_msg: str = if out.timed_out {
+            let clean_out: str = out.stdout.replace("\r\n", "\n").trim()
+            let clean_err: str = if out.timed_out {
                 "git command timed out"
             } else {
-                out.stderr.trim()
+                out.stderr.replace("\r\n", "\n").trim()
             }
             GitCmdResult {
                 ok: ok,
                 code: code,
-                stdout: out.stdout.trim(),
-                stderr: stderr_msg,
+                stdout: clean_out,
+                stderr: clean_err,
             }
         },
         .Err(err) => GitCmdResult {

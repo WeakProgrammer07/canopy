@@ -40,17 +40,27 @@ Tasks are written in clean, emoji-free Obsidian Markdown:
 
 ### Prerequisites
 
-- **Blood** toolchain (`0.0.28+` in `~/.blood/bin`)
-- **Clang 16+** (Xcode Command Line Tools on macOS)
+- **Blood** toolchain (`0.0.28+`)
+  - macOS / Linux: `curl -fsSL https://blood-lang.org/install.sh | sh`
+  - Windows (experimental in Blood `0.x`): download the Windows archive or run `install.ps1` from [anomalyco/blood releases](https://github.com/anomalyco/blood/releases)
+- **Clang 16+** (Xcode Command Line Tools on macOS; `clang` + `lld` on Linux; Clang 16+, `lld-link`, MSVC Build Tools & Windows SDK on Windows)
 - **`git`** configured with your GitHub SSH key or credential helper
 
 ### Run Locally
+
+**macOS & Linux:**
 
 ```sh
 ./run.sh
 ```
 
-`run.sh` builds `./canopy` automatically if missing (pass `--rebuild` to force a rebuild) and starts the server at **http://127.0.0.1:8080**.
+**Windows (PowerShell):**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+```
+
+The launcher script builds `./canopy` (or `.\canopy.exe` on Windows) automatically if missing — pass `--rebuild` (`-Rebuild` on Windows) to force a rebuild — and starts the server at **http://127.0.0.1:8080**.
 
 On first launch, open **Settings** in the sidebar to set your vault repository path, optional subfolder, GitHub `origin` remote URL, and auto-sync interval.
 
@@ -81,12 +91,38 @@ tailscale serve --bg http://127.0.0.1:8080
 
 Then open `https://<your-machine>.<tailnet>.ts.net/` on your iPhone or iPad and optionally use **Share → Add to Home Screen**.
 
-### Run in the Background on macOS (LaunchAgent)
+### Run in the Background
 
-```sh
-launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.canopy.server.plist
-launchctl kickstart -k "gui/$(id -u)/com.canopy.server"
-```
+- **macOS (LaunchAgent):**
+
+  ```sh
+  launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.canopy.server.plist
+  launchctl kickstart -k "gui/$(id -u)/com.canopy.server"
+  ```
+
+- **Linux (`systemd --user`):**
+
+  Create `~/.config/systemd/user/canopy.service`:
+
+  ```ini
+  [Unit]
+  Description=Canopy Task & Calendar Server
+  After=network-online.target
+
+  [Service]
+  WorkingDirectory=%h/canopy
+  ExecStart=%h/canopy/canopy --port 8080
+  Restart=on-failure
+
+  [Install]
+  WantedBy=default.target
+  ```
+
+  Then run `systemctl --user enable --now canopy`.
+
+- **Windows (Task Scheduler):**
+
+  Create a task triggered **At log on** running `powershell.exe` with arguments `-WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\path\to\canopy\run.ps1"`.
 
 ## Architecture
 
