@@ -176,12 +176,13 @@ test "tasks vs custom lists separation, git sync, and HTTP loopback API" {
             web_dir: std.path.join(tmp.path(), "web"),
             config: cfg.clone(),
             sync: SyncRecord {},
+            timer: TimerState {},
         })
         defer std.sync.Shared.release_mutex(move shared)
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             let state_resp: http.Response = http.call(http.Method.Get, "/api/state")
             assert state_resp.status == 200u16
 
@@ -192,6 +193,30 @@ test "tasks vs custom lists separation, git sync, and HTTP loopback API" {
             let clear_resp: http.Response = http.call(http.Method.Post, "/api/lists/${packing.id}/clear-done")
             assert clear_resp.status == 200u16
             assert load_custom_list(cfg, packing.id)?.items.len() == 1u64
+
+            // Shared Pomodoro timer control over HTTP
+            let start_body: str = std.json.encode(TimerControlRequest {
+                action: "start",
+                mode: "focus",
+                task_id: created_task.id.clone(),
+                task_title: created_task.title.clone(),
+            })
+            let start_resp: http.Response = http.call(http.Method.Post, "/api/timer/control", "Content-Type: application/json\r\n", start_body)
+            assert start_resp.status == 200u16
+            let started_timer: TimerState = std.json.decode<TimerState>(start_resp.body.as_bytes().to_str()?)?
+            assert started_timer.running
+            assert started_timer.mode == "focus"
+            assert started_timer.ends_at_ms > 0u64
+
+            let pause_resp: http.Response = http.call(http.Method.Post, "/api/timer/control", "Content-Type: application/json\r\n", std.json.encode(TimerControlRequest { action: "pause" }))
+            assert pause_resp.status == 200u16
+            let paused_timer: TimerState = std.json.decode<TimerState>(pause_resp.body.as_bytes().to_str()?)?
+            assert !paused_timer.running
+
+            let complete_resp: http.Response = http.call(http.Method.Post, "/api/timer/control", "Content-Type: application/json\r\n", std.json.encode(TimerControlRequest { action: "complete" }))
+            assert complete_resp.status == 200u16
+            let pomo_after: PomodoroFileData = load_pomodoro_file(cfg)
+            assert pomo_after.sessions.len() >= 1u64
 
             let sync_resp: http.Response = http.call(http.Method.Post, "/api/git/sync")
             assert sync_resp.status == 200u16

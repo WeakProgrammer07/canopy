@@ -135,15 +135,22 @@ const state = {
   pendingDeleteListId: '',
   syncing: false,
   sidebarCollapsed: false,
+  liveConnected: false,
+  liveSource: null,
+  liveRefreshTimer: null,
+  lastRevision: 0,
 
   pomo: {
     mode: 'focus',
     running: false,
     remainingSec: 25 * 60,
     totalSec: 25 * 60,
+    endsAtMs: 0,
     cycle: 1,
     linkedTaskId: '',
+    linkedTaskTitle: '',
     startedAtHm: '',
+    revision: 0,
     intervalId: null,
   },
 };
@@ -408,7 +415,14 @@ function capitalize(s) {
 async function refreshState() {
   try {
     state.snapshot = await api('/api/state');
-    if (!state.pomo.running) syncPomoDurationFromConfig();
+    if (typeof state.snapshot.revision === 'number') {
+      state.lastRevision = Math.max(state.lastRevision, state.snapshot.revision);
+    }
+    if (state.snapshot.timer) {
+      applyServerTimerState(state.snapshot.timer, { fromStream: false });
+    } else if (!state.pomo.running) {
+      syncPomoDurationFromConfig();
+    }
     if (state.activeView.startsWith('list:') && !findListById(state.activeView.slice(5))) {
       state.activeView = 'tasks';
     }
@@ -692,6 +706,7 @@ function renderGitStatus() {
   else dirty.textContent = 'Synced';
 
   const parts = [];
+  if (state.liveConnected) parts.push('Live');
   if (gs.subfolder) parts.push(gs.subfolder);
   parts.push(gs.has_remote ? 'GitHub connected' : 'Local repository');
   if (cfg.auto_sync_minutes > 0) parts.push(`auto ${cfg.auto_sync_minutes}m`);
@@ -1194,10 +1209,18 @@ function renderTasksView() {
       focusBtn.className = 'quiet-btn';
       focusBtn.textContent = 'Timer';
       focusBtn.setAttribute('aria-label', `Start timer for ${task.title}`);
-      focusBtn.addEventListener('click', () => {
+      focusBtn.addEventListener('click', async () => {
         state.pomo.linkedTaskId = task.id;
+        state.pomo.linkedTaskTitle = task.title;
         setActiveView('timer');
-        if (!state.pomo.running) switchPomoMode('focus');
+        await sendTimerControl({
+          action: 'task',
+          task_id: task.id,
+          task_title: task.title,
+        });
+        if (!state.pomo.running && state.pomo.mode !== 'focus') {
+          await sendTimerControl({ action: 'mode', mode: 'focus' });
+        }
       });
       actions.appendChild(focusBtn);
     }
@@ -1506,47 +1529,107 @@ function syncPomoDurationFromConfig() {
       : cfg.work_minutes;
   state.pomo.totalSec = mins * 60;
   state.pomo.remainingSec = mins * 60;
+  state.pomo.endsAtMs = 0;
 }
 
-function switchPomoMode(mode) {
-  pausePomo();
-  state.pomo.mode = mode;
-  syncPomoDurationFromConfig();
-  renderTimerClockOnly();
-  updateMiniTimerPill();
+function computeRemainingSecFromServer(t) {
+  if (t.running && t.ends_at_ms > 0) {
+    return Math.max(0, Math.ceil((t.ends_at_ms - Date.now()) / 1000));
+  }
+  return Math.max(0, Number(t.remaining_sec) || 0);
 }
 
-function startPomo() {
-  if (state.pomo.running) return;
-  if (state.pomo.remainingSec <= 0) syncPomoDurationFromConfig();
-  const now = new Date();
-  state.pomo.startedAtHm = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
-  state.pomo.running = true;
-  state.pomo.intervalId = setInterval(() => {
-    state.pomo.remainingSec -= 1;
-    renderTimerClockOnly();
-    updateMiniTimerPill();
-    document.getElementById('count-timer').textContent = formatClock(state.pomo.remainingSec);
-    updateDocumentTitle();
-    if (state.pomo.remainingSec <= 0) {
-      completeCurrentPomoSession(true);
-    }
-  }, 1000);
-  renderTimerClockOnly();
-  updateMiniTimerPill();
-  updateDocumentTitle();
-}
-
-function pausePomo() {
-  state.pomo.running = false;
+function stopPomoDisplayTick() {
   if (state.pomo.intervalId) {
     clearInterval(state.pomo.intervalId);
     state.pomo.intervalId = null;
   }
+}
+
+function ensurePomoDisplayTick() {
+  if (!state.pomo.running) {
+    stopPomoDisplayTick();
+    return;
+  }
+  if (state.pomo.intervalId) return;
+  state.pomo.intervalId = setInterval(() => {
+    if (!state.pomo.running || !state.pomo.endsAtMs) {
+      stopPomoDisplayTick();
+      return;
+    }
+    const nextRem = Math.max(0, Math.ceil((state.pomo.endsAtMs - Date.now()) / 1000));
+    state.pomo.remainingSec = nextRem;
+    renderTimerClockOnly();
+    updateMiniTimerPill();
+    document.getElementById('count-timer').textContent = formatClock(state.pomo.remainingSec);
+    updateDocumentTitle();
+  }, 500);
+}
+
+function applyServerTimerState(t, opts = {}) {
+  if (!t) return;
+  const prevRunning = state.pomo.running;
+  const prevMode = state.pomo.mode;
+  const prevCycle = state.pomo.cycle;
+
+  state.pomo.mode = t.mode || 'focus';
+  state.pomo.running = Boolean(t.running);
+  state.pomo.totalSec = Math.max(60, Number(t.total_sec) || 25 * 60);
+  state.pomo.endsAtMs = Number(t.ends_at_ms) || 0;
+  state.pomo.remainingSec = computeRemainingSecFromServer(t);
+  state.pomo.cycle = Number(t.cycle) || 1;
+  state.pomo.linkedTaskId = t.linked_task_id || '';
+  state.pomo.linkedTaskTitle = t.linked_task_title || '';
+  state.pomo.startedAtHm = t.started_at_hm || '';
+  if (typeof t.revision === 'number') {
+    state.pomo.revision = t.revision;
+  }
+
+  if (opts.fromStream && prevRunning && (state.pomo.mode !== prevMode || state.pomo.cycle !== prevCycle)) {
+    playChime();
+  }
+
+  ensurePomoDisplayTick();
   renderTimerClockOnly();
   updateMiniTimerPill();
-  document.getElementById('count-timer').textContent = '';
+  document.getElementById('count-timer').textContent = state.pomo.running ? formatClock(state.pomo.remainingSec) : '';
+  const sel = document.getElementById('pomo-task-select');
+  if (sel && sel.value !== state.pomo.linkedTaskId) {
+    sel.value = state.pomo.linkedTaskId;
+  }
   updateDocumentTitle();
+}
+
+async function sendTimerControl(payload) {
+  try {
+    const updated = await api('/api/timer/control', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    applyServerTimerState(updated, { fromStream: false });
+    return updated;
+  } catch (err) {
+    showToast(err.message, true);
+    return null;
+  }
+}
+
+async function switchPomoMode(mode) {
+  await sendTimerControl({ action: 'mode', mode });
+}
+
+async function startPomo() {
+  const linkedTask = state.pomo.linkedTaskId ? findTaskById(state.pomo.linkedTaskId) : null;
+  await sendTimerControl({
+    action: 'start',
+    mode: state.pomo.mode,
+    task_id: linkedTask ? linkedTask.id : state.pomo.linkedTaskId,
+    task_title: linkedTask ? linkedTask.title : state.pomo.linkedTaskTitle,
+  });
+}
+
+async function pausePomo() {
+  await sendTimerControl({ action: 'pause' });
 }
 
 function playChime() {
@@ -1571,46 +1654,20 @@ function playChime() {
 }
 
 async function completeCurrentPomoSession(autoFinished) {
-  pausePomo();
   if (autoFinished) playChime();
-  const cfg = pomoConfig();
   const mode = state.pomo.mode;
   const durationMinutes = Math.max(1, Math.round(state.pomo.totalSec / 60));
-  const linkedTask = state.pomo.linkedTaskId ? findTaskById(state.pomo.linkedTaskId) : null;
-
-  try {
-    await api('/api/pomodoro/sessions', {
-      method: 'POST',
-      body: JSON.stringify({
-        date: todayPlainIso(),
-        start_time: state.pomo.startedAtHm || `${pad2(new Date().getHours())}:${pad2(new Date().getMinutes())}`,
-        mode,
-        duration_minutes: durationMinutes,
-        task_id: linkedTask ? linkedTask.id : '',
-        task_title: linkedTask ? linkedTask.title : '',
-        completed: true,
-      }),
-    });
+  const now = new Date();
+  const startHm = state.pomo.startedAtHm || `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  const updated = await sendTimerControl({
+    action: 'complete',
+    date: todayPlainIso(),
+    start_time: startHm,
+  });
+  if (updated) {
     showToast(`Logged ${durationMinutes}m ${pomoModeLabel(mode).toLowerCase()} session.`);
-  } catch (err) {
-    showToast(err.message, true);
+    await refreshState();
   }
-
-  if (mode === 'focus') {
-    if (state.pomo.cycle >= cfg.sessions_before_long_break) {
-      state.pomo.cycle = 1;
-      state.pomo.mode = 'long_break';
-    } else {
-      state.pomo.cycle += 1;
-      state.pomo.mode = 'short_break';
-    }
-  } else {
-    state.pomo.mode = 'focus';
-  }
-  syncPomoDurationFromConfig();
-  await refreshState();
-
-  if (autoFinished && mode === 'focus' && cfg.auto_start_breaks) startPomo();
 }
 
 function updateMiniTimerPill() {
@@ -2247,14 +2304,19 @@ function bindEvents() {
     else startPomo();
   });
   document.getElementById('pomo-reset').addEventListener('click', () => {
-    pausePomo();
-    syncPomoDurationFromConfig();
-    renderTimerClockOnly();
-    updateMiniTimerPill();
+    sendTimerControl({ action: 'reset', mode: state.pomo.mode });
   });
   document.getElementById('pomo-complete-now').addEventListener('click', () => completeCurrentPomoSession(false));
   document.getElementById('pomo-task-select').addEventListener('change', (e) => {
-    state.pomo.linkedTaskId = e.target.value;
+    const taskId = e.target.value;
+    const task = taskId ? findTaskById(taskId) : null;
+    state.pomo.linkedTaskId = taskId;
+    state.pomo.linkedTaskTitle = task ? task.title : '';
+    sendTimerControl({
+      action: 'task',
+      task_id: taskId,
+      task_title: task ? task.title : '',
+    });
   });
 
   document.getElementById('pomo-config-form').addEventListener('submit', async (e) => {
@@ -2323,6 +2385,73 @@ function bindEvents() {
 }
 
 // =========================================================================
+// Live Server-Sent Events (Vault Watcher + Multi-Device Sync + Timer Sync)
+// =========================================================================
+
+function scheduleLiveRefresh() {
+  if (state.liveRefreshTimer) clearTimeout(state.liveRefreshTimer);
+  state.liveRefreshTimer = setTimeout(() => {
+    state.liveRefreshTimer = null;
+    if (!document.querySelector('dialog[open]')) {
+      refreshState();
+    }
+  }, 120);
+}
+
+function connectLiveStream() {
+  if (typeof window.EventSource !== 'function') return;
+  if (state.liveSource) {
+    try { state.liveSource.close(); } catch (_) {}
+  }
+
+  const es = new EventSource('/api/events/stream');
+  state.liveSource = es;
+
+  es.addEventListener('connected', () => {
+    state.liveConnected = true;
+    if (state.snapshot) renderGitStatus();
+  });
+
+  es.addEventListener('vault_changed', (ev) => {
+    state.liveConnected = true;
+    let payload = null;
+    try { payload = JSON.parse(ev.data); } catch (_) {}
+    if (payload && typeof payload.revision === 'number' && payload.revision <= state.lastRevision) {
+      return;
+    }
+    scheduleLiveRefresh();
+  });
+
+  es.addEventListener('timer_sync', (ev) => {
+    state.liveConnected = true;
+    let t = null;
+    try { t = JSON.parse(ev.data); } catch (_) {}
+    if (t) applyServerTimerState(t, { fromStream: true });
+  });
+
+  es.onerror = () => {
+    if (state.liveConnected) {
+      state.liveConnected = false;
+      if (state.snapshot) renderGitStatus();
+    }
+  };
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    if (state.pomo.running && state.pomo.endsAtMs > 0) {
+      state.pomo.remainingSec = Math.max(0, Math.ceil((state.pomo.endsAtMs - Date.now()) / 1000));
+      renderTimerClockOnly();
+      updateMiniTimerPill();
+      updateDocumentTitle();
+    }
+    if (!document.querySelector('dialog[open]')) {
+      refreshState();
+    }
+  }
+});
+
+// =========================================================================
 // Boot
 // =========================================================================
 
@@ -2331,10 +2460,11 @@ installModalFallbacks();
 applyPalette(getStoredPalette());
 updateThemeControlsUI();
 bindEvents();
-refreshState();
+refreshState().then(() => connectLiveStream());
 
+// Gentle fallback poll only if SSE stream is temporarily disconnected
 setInterval(() => {
-  if (!document.hidden && !document.querySelector('dialog[open]')) {
+  if (!state.liveConnected && !document.hidden && !document.querySelector('dialog[open]')) {
     refreshState();
   }
-}, 30_000);
+}, 60_000);

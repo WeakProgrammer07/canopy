@@ -12,8 +12,135 @@ priv fn parse_port(raw: str, fallback: u16) -> u16 {
     }
 }
 
-pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host } {
+pub struct WatchSignal {
+    pub fs_seq: u64 = 0u64,
+    pub last_seen_seq: u64 = 0u64,
+    pub stop: bool = false,
+    pub target_root: str = "",
+    pub last_auto_sync_check_ms: u64 = 0u64,
+}
+
+priv fn open_vault_watcher(path: str) -> Option<watch.Watch> needs { std.sys.Fs } {
+    let cfg: watch.Config = watch.Config {
+        ignore: [".git", "*.tmp", ".DS_Store", "Thumbs.db"],
+        coalesce_ms: 150u64,
+        gitignore: true,
+    }
+    let opened: Result<watch.Watch, std.sys.IoError> = try watch.Watch.open(move cfg)
+    match opened {
+        .Ok(w) => {
+            let _root: Option<u32> = w.attach(path)
+            .Some(move w)
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn close_vault_watcher(move opt: Option<watch.Watch>) needs { std.sys.Fs } {
+    match move opt {
+        .Some(w) => watch.Watch.close(move w),
+        .None => (),
+    }
+}
+
+priv fn run_vault_watcher_loop(move sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    defer std.sync.Shared.release_mutex(move sig_box)
+    let watched_path: str = std.sync.Shared.with_mutex(sig_box, { mut s => s.target_root.clone() })
+    let watcher_opt: Option<watch.Watch> = open_vault_watcher(watched_path)
+
+    loop {
+        let (should_stop, next_root): (bool, str) = std.sync.Shared.with_mutex(sig_box, { mut s =>
+            (s.stop, s.target_root.clone())
+        })
+        if should_stop {
+            break
+        }
+        if next_root != watched_path {
+            close_vault_watcher(move watcher_opt)
+            watcher_opt = open_vault_watcher(next_root)
+            watched_path = next_root.clone()
+        }
+        let md_changed: bool = match move watcher_opt {
+            .Some(w) => {
+                let batch: Vec<watch.Event> = []
+                let over: Vec<watch.Overflow> = []
+                let n: u64 = w.next_batch(mut batch, 250u64) catch { std.sys.IoError { .. } => 0u64 }
+                let ov_n: u64 = w.take_overflow(mut over)
+                let changed: bool = ov_n > 0u64
+                if !changed && n > 0u64 {
+                    for i in 0u64..batch.len() {
+                        if batch[i].path.ends_with(".md") {
+                            changed = true
+                            break
+                        }
+                    }
+                }
+                watcher_opt = .Some(move w)
+                changed
+            },
+            .None => {
+                watcher_opt = .None
+                std.sys.Clock.sleep(std.time.millis(250i64))
+                false
+            },
+        }
+        if md_changed {
+            std.sync.Shared.with_mutex(sig_box, { mut s =>
+                s.fs_seq += 1u64
+            })
+        }
+    }
+    close_vault_watcher(move watcher_opt)
+}
+
+pub service WatchSignalStore {
+    fn poll_fs_changed(vroot: str) -> bool
+    fn should_run_auto_sync(now_ms: u64) -> bool
+}
+
+pub layer WatchSignalStore.Shared(sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>): WatchSignalStore {
+    fn poll_fs_changed(vroot: str) -> bool {
+        std.sync.Shared.with_mutex(sig_box, { mut s =>
+            if s.target_root != vroot {
+                s.target_root = vroot.clone()
+            }
+            if s.fs_seq > s.last_seen_seq {
+                s.last_seen_seq = s.fs_seq
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    fn should_run_auto_sync(now_ms: u64) -> bool {
+        std.sync.Shared.with_mutex(sig_box, { mut s =>
+            if now_ms >= s.last_auto_sync_check_ms + 15_000u64 {
+                s.last_auto_sync_check_ms = now_ms
+                true
+            } else {
+                false
+            }
+        })
+    }
+}
+
+pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        check_timer_expiry_tick()
+        let cfg: AppConfig = StateStore.get_config()
+        let vroot: str = vault_root(cfg)
+        if WatchSignalStore.poll_fs_changed(vroot) {
+            publish_vault_changed("fs_watch")
+        }
+        if WatchSignalStore.should_run_auto_sync(now_ms) {
+            maybe_auto_sync_tick()
+        }
+        http.TickAction.Continue
+    }
+}
+
+pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Random, std.sys.Threads } fails { std.sys.IoError, http.RouteConflict } {
         let port: u16 = match std.sys.Env.var("CANOPY_PORT") {
             .Some(v) => parse_port(v, 8080u16),
             .None => 8080u16,
@@ -76,19 +203,31 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
         }
 
         ensure_vault_dirs(cfg)?
-        // Ensure default local vault is an initialized git repo so Obsidian-Git workflow works right away
         let git_check: GitCmdResult = run_git(cfg.repo_path, ["rev-parse", "--is-inside-work-tree"], 5u64)
         if !git_check.ok || git_check.stdout != "true" {
             let _init: GitCmdResult = git_init_repo(cfg)
         }
         seed_vault_if_empty(cfg)?
 
-        // Make initial commit if repo has zero commits so git status/log works immediately
         let head_check: GitCmdResult = run_git(cfg.repo_path, ["rev-parse", "--verify", "HEAD"], 5u64)
         if !head_check.ok {
             let _c: GitCmdResult = git_commit_changes(cfg, "vault init: Canopy workspace")
         }
 
+        let pomo_data: PomodoroFileData = load_pomodoro_file(cfg)
+        let work_sec: u64 = (if pomo_data.config.work_minutes == 0u64 { 25u64 } else { pomo_data.config.work_minutes }) * 60u64
+        let initial_timer: TimerState = TimerState {
+            mode: "focus",
+            running: false,
+            remaining_sec: work_sec,
+            total_sec: work_sec,
+            ends_at_ms: 0u64,
+            cycle: 1u64,
+            linked_task_id: "",
+            linked_task_title: "",
+            started_at_hm: "",
+            revision: 1u64,
+        }
         let initial_sync: SyncRecord = SyncRecord {
             last_sync_at: now_local_stamp(),
             last_sync_ms: now_wall_ms(),
@@ -100,12 +239,45 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
             web_dir: web_dir.clone(),
             config: cfg.clone(),
             sync: initial_sync,
+            timer: initial_timer,
+            revision: 1u64,
         })
         defer std.sync.Shared.release_mutex(move shared_state)
 
         let state_for_app: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared_state)
         defer std.sync.Shared.release_mutex(move state_for_app)
 
+        let vroot: str = vault_root(cfg)
+        let sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.new_mutex(WatchSignal {
+            target_root: vroot.clone(),
+        })
+        defer std.sync.Shared.release_mutex(move sig_box)
+
+        let sig_for_ticker: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.share(sig_box)
+        defer std.sync.Shared.release_mutex(move sig_for_ticker)
+
+        let sig_for_thread: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.share(sig_box)
+        let watcher_thread_res: Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<std.sync.Shared<std.sync.Mutex<WatchSignal>>>> = std.sys.Thread.spawn(
+            move sig_for_thread,
+            std.sys.Thread.Options { name: .Some("canopy-watch") },
+            { move box => run_vault_watcher_loop(move box) },
+        )
+        let watcher_thread: Option<std.sys.Thread<()>> = match move watcher_thread_res {
+            .Ok(t) => .Some(move t),
+            .Err(err) => {
+                std.sync.Shared.release_mutex(move err.arg)
+                .None
+            },
+        }
+        defer {
+            std.sync.Shared.with_mutex(sig_box, { mut s => s.stop = true })
+            match move watcher_thread {
+                .Some(t) => std.sys.Thread.join(move t),
+                .None => (),
+            }
+        }
+
+        let bind_addr: u32 = if lan_mode { http.ANY_ADDR } else { http.LOOPBACK }
         let bind_label: str = if lan_mode { "0.0.0.0" } else { "127.0.0.1" }
         std.sys.Stdio.eprintln("Canopy server listening at http://$bind_label:$port")
         std.sys.Stdio.eprintln("  Vault repo : ${cfg.repo_path}")
@@ -113,24 +285,29 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
             std.sys.Stdio.eprintln("  Subfolder  : ${cfg.subfolder}")
         }
         std.sys.Stdio.eprintln("  Web assets : $web_dir")
+        std.sys.Stdio.eprintln("  Live sync  : SSE (/api/events/stream) + vault watcher")
 
-        provide { StateStore.Shared(state_for_app), TasksHttpApp } {
-            let listener: std.os.Fd = if lan_mode {
-                http.listen_on(http.ANY_ADDR, port)?
-            } else {
-                http.listen(port)?
-            }
-            defer { std.sys.Net.close(move listener) ?? () }
-            let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term])?
-            defer { std.sys.Signals.close(move signals) ?? () }
-            let opts: http.ServeOptions = http.ServeOptions {
-                tick_ms: .Some(15_000u64),
-                drain_ms: 2_000u64,
-            }
-            http.serve_on_signals(listener, signals, opts, { _ms =>
-                maybe_auto_sync_tick()
-                http.TickAction.Continue
-            })?
+        let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+
+        let srv_cfg: http.ServerConfig = http.ServerConfig {
+            addr: bind_addr,
+            port: port,
+            tick_ms: .Some(500u64),
+            drain_ms: 2_000u64,
         }
-    }
+
+        provide {
+            StateStore.Shared(state_for_app),
+            WatchSignalStore.Shared(sig_for_ticker),
+            http.SseHub.Memory(http.SseHubConfig {}),
+            CanopyExchange,
+            CanopyTicker,
+            http.WorkerLane.None,
+            http.PipeLane.None,
+        } {
+            let (server, handle) = http.BoundServer.bind(move srv_cfg)?
+            defer http.ServerHandle.release(move handle)
+            http.BoundServer.run_on_signals(move server, signals)?
+        }
 }

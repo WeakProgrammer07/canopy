@@ -123,6 +123,30 @@ pub struct SyncRecord {
 }
 
 @derive(std.Json, Eq)
+pub struct TimerState {
+    pub mode: str = "focus",
+    pub running: bool = false,
+    pub remaining_sec: u64 = 1500u64,
+    pub total_sec: u64 = 1500u64,
+    pub ends_at_ms: u64 = 0u64,
+    pub cycle: u64 = 1u64,
+    pub linked_task_id: str = "",
+    pub linked_task_title: str = "",
+    pub started_at_hm: str = "",
+    pub revision: u64 = 0u64,
+}
+
+@derive(std.Json)
+pub struct TimerControlRequest {
+    pub action: str = "",
+    pub mode: str = "",
+    pub task_id: str = "",
+    pub task_title: str = "",
+    pub date: str = "",
+    pub start_time: str = "",
+}
+
+@derive(std.Json, Eq)
 pub struct WorkspaceSnapshot {
     pub config: AppConfig,
     pub tasks: Vec<TaskItem>,
@@ -130,8 +154,10 @@ pub struct WorkspaceSnapshot {
     pub events: Vec<CalendarEvent>,
     pub pomodoro_config: PomodoroConfig,
     pub pomodoro_sessions: Vec<PomodoroSession>,
+    pub timer: TimerState,
     pub git_status: GitStatus,
     pub server_date: str = "",
+    pub revision: u64 = 0u64,
 }
 
 // API request payloads

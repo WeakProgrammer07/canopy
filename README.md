@@ -9,9 +9,10 @@ Built with a native Blood HTTP server and a dependency-free HTML/CSS/JS frontend
 - **Calendar** — Clean Month and Week views combining simple events and task due dates, with a Selected Day schedule pane, recurring events, and 12 muted nature colours.
 - **Tasks** (`tasks.md`) — Actionable to-dos with `All / Today / Upcoming / Completed` views, due dates and times, priorities (`low`, `medium`, `high`, `urgent`), `#tags`, recurrence (`daily`, `weekdays`, `weekly`, `biweekly`, `monthly`, `yearly`), subtasks, notes, and Timer links.
 - **Custom Lists** (`lists/<slug>.md`) — Uncluttered checklists (groceries, packing, reading, ideas) kept completely separate from Tasks, Calendar, and Timer. Supports optional descriptions, item notes, inline editing, `Clear checked`, and direct delete confirmation.
-- **Timer** (`pomodoro/sessions.md`) — Focus, short break, and long break timer with a circular progress ring, optional task linking, customizable durations, auto-start breaks, optional audio chime, and logged session history.
+- **Timer** (`pomodoro/sessions.md`) — Shared server-side focus, short break, and long break timer synced live across all open devices via SSE (using wall-clock timestamps so backgrounded mobile tabs never drift), with a circular progress ring, optional task linking, customizable durations, auto-start breaks, optional audio chime, and logged session history.
+- **Live Instant Reload & Multi-Device Sync** — Uses Blood's native `watch` package and `http` Server-Sent Events (`/api/events/stream`) to push external Obsidian or `git pull` Markdown edits and UI mutations to every connected Mac, iPad, and phone immediately without manual refreshes.
 - **Git Sync (Obsidian Git style)** — Stages, commits, pulls (`--rebase --autostash`), and pushes using your local `git` credentials. Supports either a dedicated vault repo or a single subfolder inside an existing Obsidian Git repository. Auto-sync defaults to `0` (manual).
-- **Responsive Across Devices** — Collapsible sidebar on desktop, swipeable drawer on iPad and phone, bottom tab bar on phone, `16px` mobile inputs to avoid iOS Safari auto-zoom, and automatic Light / Dark / System theming.
+- **Responsive Across Devices** — Collapsible sidebar on desktop, swipeable drawer on iPad and phone, bottom tab bar on phone, `16px` mobile inputs to avoid iOS Safari auto-zoom, and 6 nature themes (`Forest`, `Coastal`, `Desert`, `Alpine`, `Meadow`, `Dusk`) in Light / Dark / System modes.
 
 ## Vault Layout
 
