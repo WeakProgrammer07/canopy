@@ -86,7 +86,7 @@ test "simple calendar event markdown round-trip" {
     }
     let md: str = serialize_event(ev)
     assert md.contains("type: event")
-    assert md.contains("scope: main")
+    assert md.contains("scope: \"main\"")
     let parsed: CalendarEvent = parse_event(md, "fallback")
     assert parsed == ev
 }
@@ -106,8 +106,8 @@ test "weekly-scoped recurring class event markdown round-trip" {
         notes: "Room 204",
     }
     let md: str = serialize_event(ev)
-    assert md.contains("scope: weekly")
-    assert md.contains("recurrence: weekly")
+    assert md.contains("scope: \"weekly\"")
+    assert md.contains("recurrence: \"weekly\"")
     let parsed: CalendarEvent = parse_event(md, "fallback")
     assert parsed == ev
 }
