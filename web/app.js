@@ -1532,11 +1532,14 @@ function syncPomoDurationFromConfig() {
   state.pomo.endsAtMs = 0;
 }
 
-function computeRemainingSecFromServer(t) {
-  if (t.running && t.ends_at_ms > 0) {
-    return Math.max(0, Math.ceil((t.ends_at_ms - Date.now()) / 1000));
+function computeRemainingMsFromServer(t) {
+  if (t.running) {
+    if (t.server_now_ms > 0 && t.ends_at_ms > 0) {
+      return Math.max(0, t.ends_at_ms - t.server_now_ms);
+    }
+    return Math.max(0, (Number(t.remaining_sec) || 0) * 1000);
   }
-  return Math.max(0, Number(t.remaining_sec) || 0);
+  return Math.max(0, (Number(t.remaining_sec) || 0) * 1000);
 }
 
 function stopPomoDisplayTick() {
@@ -1572,11 +1575,12 @@ function applyServerTimerState(t, opts = {}) {
   const prevMode = state.pomo.mode;
   const prevCycle = state.pomo.cycle;
 
+  const remMs = computeRemainingMsFromServer(t);
   state.pomo.mode = t.mode || 'focus';
   state.pomo.running = Boolean(t.running);
   state.pomo.totalSec = Math.max(60, Number(t.total_sec) || 25 * 60);
-  state.pomo.endsAtMs = Number(t.ends_at_ms) || 0;
-  state.pomo.remainingSec = computeRemainingSecFromServer(t);
+  state.pomo.endsAtMs = state.pomo.running ? Date.now() + remMs : 0;
+  state.pomo.remainingSec = Math.max(0, Math.ceil(remMs / 1000));
   state.pomo.cycle = Number(t.cycle) || 1;
   state.pomo.linkedTaskId = t.linked_task_id || '';
   state.pomo.linkedTaskTitle = t.linked_task_title || '';
@@ -2429,6 +2433,13 @@ function connectLiveStream() {
     if (t) applyServerTimerState(t, { fromStream: true });
   });
 
+  es.addEventListener('ping', () => {
+    if (!state.liveConnected) {
+      state.liveConnected = true;
+      if (state.snapshot) renderGitStatus();
+    }
+  });
+
   es.onerror = () => {
     if (state.liveConnected) {
       state.liveConnected = false;
@@ -2437,19 +2448,26 @@ function connectLiveStream() {
   };
 }
 
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    if (state.pomo.running && state.pomo.endsAtMs > 0) {
-      state.pomo.remainingSec = Math.max(0, Math.ceil((state.pomo.endsAtMs - Date.now()) / 1000));
-      renderTimerClockOnly();
-      updateMiniTimerPill();
-      updateDocumentTitle();
-    }
-    if (!document.querySelector('dialog[open]')) {
-      refreshState();
-    }
+function resumeFromBackground() {
+  if (state.pomo.running && state.pomo.endsAtMs > 0) {
+    state.pomo.remainingSec = Math.max(0, Math.ceil((state.pomo.endsAtMs - Date.now()) / 1000));
+    renderTimerClockOnly();
+    updateMiniTimerPill();
+    updateDocumentTitle();
   }
+  if (!state.liveSource || state.liveSource.readyState === 2) {
+    connectLiveStream();
+  }
+  if (!document.querySelector('dialog[open]')) {
+    refreshState();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) resumeFromBackground();
 });
+window.addEventListener('pageshow', resumeFromBackground);
+window.addEventListener('online', resumeFromBackground);
 
 // =========================================================================
 // Boot

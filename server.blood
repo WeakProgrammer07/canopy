@@ -70,13 +70,21 @@ pub fn publish_vault_changed(reason: str) needs { StateStore, http.SseHub } {
     })
 }
 
-pub fn publish_timer_sync(t: TimerState) needs { StateStore, http.SseHub } {
+pub fn publish_timer_sync(t: TimerState) needs { StateStore, std.sys.Clock, http.SseHub } {
     let rev: u64 = StateStore.bump_revision()
-    let encoded: str = std.json.encode(t)
+    let live: TimerState = compute_live_timer(t, now_wall_ms())
+    let encoded: str = std.json.encode(live)
     let _sent: u64 = http.SseHub.publish(LIVE_TOPIC, http.SseFrame {
         event: "timer_sync",
         id: "$rev",
         data: encoded,
+    })
+}
+
+pub fn publish_sse_ping() needs { http.SseHub } {
+    let _sent: u64 = http.SseHub.publish(LIVE_TOPIC, http.SseFrame {
+        event: "ping",
+        data: "1",
     })
 }
 
@@ -92,7 +100,19 @@ priv fn mode_duration_sec(pcfg: PomodoroConfig, mode: str) -> u64 {
 
 pub fn compute_live_timer(t: TimerState, now_ms: u64) -> TimerState {
     if !t.running || t.ends_at_ms == 0u64 {
-        return t.clone()
+        return TimerState {
+            mode: t.mode.clone(),
+            running: t.running,
+            remaining_sec: t.remaining_sec,
+            total_sec: t.total_sec,
+            ends_at_ms: t.ends_at_ms,
+            server_now_ms: now_ms,
+            cycle: t.cycle,
+            linked_task_id: t.linked_task_id.clone(),
+            linked_task_title: t.linked_task_title.clone(),
+            started_at_hm: t.started_at_hm.clone(),
+            revision: t.revision,
+        }
     }
     let rem_sec: u64 = if now_ms >= t.ends_at_ms {
         0u64
@@ -105,6 +125,7 @@ pub fn compute_live_timer(t: TimerState, now_ms: u64) -> TimerState {
         remaining_sec: rem_sec,
         total_sec: t.total_sec,
         ends_at_ms: t.ends_at_ms,
+        server_now_ms: now_ms,
         cycle: t.cycle,
         linked_task_id: t.linked_task_id.clone(),
         linked_task_title: t.linked_task_title.clone(),
@@ -233,11 +254,12 @@ pub fn apply_timer_control(req: TimerControlRequest) -> TimerState needs { State
     }
 
     StateStore.set_timer(next.clone())
-    publish_timer_sync(next.clone())
+    let live: TimerState = compute_live_timer(next, now_wall_ms())
+    publish_timer_sync(live.clone())
     if vault_dirty {
         publish_vault_changed("timer_logged")
     }
-    next
+    live
 }
 
 pub fn check_timer_expiry_tick() needs { StateStore, std.sys.Fs, std.sys.Clock, http.SseHub } {
@@ -264,7 +286,7 @@ priv fn serve_static_file(web_dir: str, rel_name: str, content_type: str) -> htt
         .Ok(bytes) => {
             let r: http.Response = http.Response.bytes(200u16, move bytes)
             let r2: http.Response = r.with_content_type(content_type)
-            r2.with_header("Cache-Control", "no-cache")
+            r2.with_header("Cache-Control", "no-store, no-cache, must-revalidate")
         },
         .Err(_) => http.Response.text(404u16, "Static asset not found: $rel_name\n"),
     }
@@ -847,6 +869,12 @@ pub layer CanopyExchange: http.Exchange needs { StateStore, std.sys.Fs, std.sys.
                 event: "connected",
                 id: "$rev",
                 data: "{\"revision\":$rev}",
+            })
+            let live_timer: TimerState = compute_live_timer(StateStore.get_timer(), now_wall_ms())
+            let _pushed_t: bool = http.SseHub.push_to(meta.conn_id, http.SseFrame {
+                event: "timer_sync",
+                id: "$rev",
+                data: std.json.encode(live_timer),
             })
             return http.Outcome.Sse { head: http.ResponseHead.sse() }
         }

@@ -134,6 +134,7 @@ pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, std.sy
             publish_vault_changed("fs_watch")
         }
         if WatchSignalStore.should_run_auto_sync(now_ms) {
+            publish_sse_ping()
             maybe_auto_sync_tick()
         }
         http.TickAction.Continue

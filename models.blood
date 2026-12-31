@@ -129,6 +129,7 @@ pub struct TimerState {
     pub remaining_sec: u64 = 1500u64,
     pub total_sec: u64 = 1500u64,
     pub ends_at_ms: u64 = 0u64,
+    pub server_now_ms: u64 = 0u64,
     pub cycle: u64 = 1u64,
     pub linked_task_id: str = "",
     pub linked_task_title: str = "",
