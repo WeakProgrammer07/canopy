@@ -2108,7 +2108,6 @@ function bindEvents() {
     renderCalendar();
   });
   document.getElementById('day-add-event').addEventListener('click', () => openEventDialog(null, state.selectedDate, 'main'));
-  document.getElementById('day-add-task').addEventListener('click', () => openTaskDialog(null, state.selectedDate));
 
   // Weekly controls
   document.getElementById('weekly-today').addEventListener('click', () => {
@@ -2127,7 +2126,6 @@ function bindEvents() {
     renderWeekly();
   });
   document.getElementById('weekly-add-event').addEventListener('click', () => openEventDialog(null, state.selectedDate, 'weekly'));
-  document.getElementById('weekly-add-task').addEventListener('click', () => openTaskDialog(null, state.selectedDate));
 
   // Tasks controls
   for (const b of document.querySelectorAll('[data-task-scope]')) {
