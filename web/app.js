@@ -202,11 +202,29 @@ function applyThemeMeta(stored) {
   updateThemeControlsUI();
 }
 
+function getStoredPalette() {
+  try { return localStorage.getItem('canopy-palette') || 'forest'; } catch (_) { return 'forest'; }
+}
+
+function applyPalette(palette) {
+  const valid = ['forest', 'coastal', 'desert', 'alpine', 'meadow', 'dusk'];
+  const next = valid.includes(palette) ? palette : 'forest';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('canopy-palette', next); } catch (_) {}
+  for (const r of document.querySelectorAll('#palette-selector input[name="palette"]')) {
+    r.checked = r.value === next;
+  }
+}
+
 function updateThemeControlsUI() {
   const stored = getStoredTheme();
   const value = stored === 'light' || stored === 'dark' ? stored : 'system';
   for (const r of document.querySelectorAll('#theme-selector input[name="theme"]')) {
     r.checked = r.value === value;
+  }
+  const palette = getStoredPalette();
+  for (const r of document.querySelectorAll('#palette-selector input[name="palette"]')) {
+    r.checked = r.value === palette;
   }
   const sysLabel = document.getElementById('theme-system-label');
   if (sysLabel) {
@@ -225,6 +243,7 @@ function setThemePreference(choice) {
 systemDarkMq.addEventListener('change', updateThemeControlsUI);
 window.addEventListener('storage', (e) => {
   if (e.key === 'color-scheme') applyThemeMeta(e.newValue);
+  if (e.key === 'canopy-palette') applyPalette(e.newValue || 'forest');
 });
 
 // =========================================================================
@@ -2295,6 +2314,12 @@ function bindEvents() {
       if (r.checked) setThemePreference(r.value);
     });
   }
+
+  for (const r of document.querySelectorAll('#palette-selector input[name="palette"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) applyPalette(r.value);
+    });
+  }
 }
 
 // =========================================================================
@@ -2303,6 +2328,7 @@ function bindEvents() {
 
 setupDrawer();
 installModalFallbacks();
+applyPalette(getStoredPalette());
 updateThemeControlsUI();
 bindEvents();
 refreshState();

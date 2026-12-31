@@ -8,6 +8,8 @@
   <script>
     try {
       document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('color-scheme') ?? 'light dark';
+      const p = localStorage.getItem('canopy-palette');
+      if (p) document.documentElement.dataset.theme = p;
     } catch (_) {}
   </script>
   <title>Calendar — Canopy</title>
@@ -708,10 +710,24 @@
 
       <fieldset class="settings-box">
         <legend>Appearance</legend>
-        <div class="swatch-row" id="theme-selector">
-          <label class="swatch"><input type="radio" name="theme" value="system"> <span id="theme-system-label">System</span></label>
-          <label class="swatch"><input type="radio" name="theme" value="light"> Light</label>
-          <label class="swatch"><input type="radio" name="theme" value="dark"> Dark</label>
+        <div class="field">
+          <label>Mode</label>
+          <div class="swatch-row" id="theme-selector">
+            <label class="swatch"><input type="radio" name="theme" value="system"> <span id="theme-system-label">System</span></label>
+            <label class="swatch"><input type="radio" name="theme" value="light"> Light</label>
+            <label class="swatch"><input type="radio" name="theme" value="dark"> Dark</label>
+          </div>
+        </div>
+        <div class="field">
+          <label>Colour theme</label>
+          <div class="swatch-row" id="palette-selector">
+            <label class="swatch"><input type="radio" name="palette" value="forest" checked><span class="swatch-dot" style="--sw:#4d6b53"></span>Forest</label>
+            <label class="swatch"><input type="radio" name="palette" value="coastal"><span class="swatch-dot" style="--sw:#4a6f78"></span>Coastal</label>
+            <label class="swatch"><input type="radio" name="palette" value="desert"><span class="swatch-dot" style="--sw:#9a6247"></span>Desert</label>
+            <label class="swatch"><input type="radio" name="palette" value="alpine"><span class="swatch-dot" style="--sw:#3e5c52"></span>Alpine</label>
+            <label class="swatch"><input type="radio" name="palette" value="meadow"><span class="swatch-dot" style="--sw:#737c49"></span>Meadow</label>
+            <label class="swatch"><input type="radio" name="palette" value="dusk"><span class="swatch-dot" style="--sw:#735b70"></span>Dusk</label>
+          </div>
         </div>
       </fieldset>
     </div>

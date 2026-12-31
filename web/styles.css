@@ -112,6 +112,153 @@
   scrollbar-color: var(--border-strong) transparent;
 }
 
+/* Nature colour themes (each adapts automatically to Light, Dark & System mode) */
+
+:root[data-theme="coastal"] {
+  --bg-light: #f6f8f9;
+  --bg-dark: #161a1d;
+  --sidebar-light: #edf1f3;
+  --sidebar-dark: #1c2125;
+  --surface-light: #ffffff;
+  --surface-dark: #1e2327;
+  --hover-light: #e2e8ec;
+  --hover-dark: #262d32;
+  --subtle-light: #f0f4f6;
+  --subtle-dark: #22272c;
+  --text-light: #242a2e;
+  --text-dark: #e2e8eb;
+  --muted-light: #626e75;
+  --muted-dark: #8e9ca3;
+  --border-light: #dce3e7;
+  --border-dark: #2b3339;
+  --border-strong-light: #c6d0d6;
+  --border-strong-dark: #3b464e;
+  --accent-light: #4a6f78;
+  --accent-dark: #7daab5;
+  --accent-hover-light: #3c5c64;
+  --accent-hover-dark: #93bcc6;
+  --accent-soft-light: #e6eff1;
+  --accent-soft-dark: #1f2e32;
+  --accent-on-light: #f6f9fa;
+  --accent-on-dark: #11181a;
+}
+
+:root[data-theme="desert"] {
+  --bg-light: #fbf8f4;
+  --bg-dark: #1c1816;
+  --sidebar-light: #f3ede5;
+  --sidebar-dark: #231e1b;
+  --surface-light: #ffffff;
+  --surface-dark: #241f1c;
+  --hover-light: #ebe2d7;
+  --hover-dark: #2e2723;
+  --subtle-light: #f5efe8;
+  --subtle-dark: #29231f;
+  --text-light: #2f2622;
+  --text-dark: #eae1da;
+  --muted-light: #76665d;
+  --muted-dark: #a39287;
+  --border-light: #e7ddd1;
+  --border-dark: #342c27;
+  --border-strong-light: #d5c7b7;
+  --border-strong-dark: #473d36;
+  --accent-light: #9a6247;
+  --accent-dark: #d19679;
+  --accent-hover-light: #815039;
+  --accent-hover-dark: #dda98f;
+  --accent-soft-light: #f4ebe4;
+  --accent-soft-dark: #33251e;
+  --accent-on-light: #fcf9f6;
+  --accent-on-dark: #1b120e;
+}
+
+:root[data-theme="alpine"] {
+  --bg-light: #f7f8f7;
+  --bg-dark: #151817;
+  --sidebar-light: #eef0ef;
+  --sidebar-dark: #1c201e;
+  --surface-light: #ffffff;
+  --surface-dark: #1d211f;
+  --hover-light: #e3e7e5;
+  --hover-dark: #262c29;
+  --subtle-light: #f0f2f1;
+  --subtle-dark: #212624;
+  --text-light: #222625;
+  --text-dark: #e4e8e6;
+  --muted-light: #646d69;
+  --muted-dark: #909b96;
+  --border-light: #dde2df;
+  --border-dark: #2b322f;
+  --border-strong-light: #c8d0cc;
+  --border-strong-dark: #3c4541;
+  --accent-light: #3e5c52;
+  --accent-dark: #7ba194;
+  --accent-hover-light: #314b42;
+  --accent-hover-dark: #91b4a8;
+  --accent-soft-light: #e5eeea;
+  --accent-soft-dark: #1e2c27;
+  --accent-on-light: #f7faf8;
+  --accent-on-dark: #101714;
+}
+
+:root[data-theme="meadow"] {
+  --bg-light: #faf9f4;
+  --bg-dark: #191915;
+  --sidebar-light: #f2f0e6;
+  --sidebar-dark: #20201b;
+  --surface-light: #ffffff;
+  --surface-dark: #22221c;
+  --hover-light: #e9e6d8;
+  --hover-dark: #2b2b24;
+  --subtle-light: #f4f2ea;
+  --subtle-dark: #262620;
+  --text-light: #2b2b24;
+  --text-dark: #e7e6dc;
+  --muted-light: #6e6d5d;
+  --muted-dark: #9b9987;
+  --border-light: #e4e1d2;
+  --border-dark: #313128;
+  --border-strong-light: #d0ccb9;
+  --border-strong-dark: #434337;
+  --accent-light: #737c49;
+  --accent-dark: #a6b078;
+  --accent-hover-light: #5e663b;
+  --accent-hover-dark: #b6bf8c;
+  --accent-soft-light: #eff1e5;
+  --accent-soft-dark: #292c1e;
+  --accent-on-light: #fafaf6;
+  --accent-on-dark: #15170e;
+}
+
+:root[data-theme="dusk"] {
+  --bg-light: #f9f7f8;
+  --bg-dark: #18161a;
+  --sidebar-light: #f1edf0;
+  --sidebar-dark: #1f1c22;
+  --surface-light: #ffffff;
+  --surface-dark: #211e24;
+  --hover-light: #e7e1e6;
+  --hover-dark: #2a262e;
+  --subtle-light: #f3eff2;
+  --subtle-dark: #262229;
+  --text-light: #2a252b;
+  --text-dark: #e7e2e8;
+  --muted-light: #6d636e;
+  --muted-dark: #9a8f9b;
+  --border-light: #e3dde2;
+  --border-dark: #302b34;
+  --border-strong-light: #cec5cd;
+  --border-strong-dark: #423c47;
+  --accent-light: #735b70;
+  --accent-dark: #b095ad;
+  --accent-hover-light: #5e495c;
+  --accent-hover-dark: #c0a8bd;
+  --accent-soft-light: #efe9ee;
+  --accent-soft-dark: #2d242c;
+  --accent-on-light: #faf8fa;
+  --accent-on-dark: #171217;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
