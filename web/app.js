@@ -815,67 +815,45 @@ function renderCalendar() {
     dayNum.textContent = String(d.day);
     cell.appendChild(dayNum);
 
-    const { tasks, events } = getItemsForDate(iso, { includeWeekly: false });
-    const combined = [
-      ...events.map((ev) => ({ type: 'event', data: ev })),
-      ...tasks.map((t) => ({ type: 'task', data: t })),
-    ];
+    const { events } = getItemsForDate(iso, { includeWeekly: false });
 
     const entries = document.createElement('div');
     entries.className = 'cal-entries';
-    for (const item of combined.slice(0, 3)) {
+    for (const ev of events.slice(0, 3)) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cal-entry';
-      if (item.type === 'event') {
-        const ev = item.data;
-        const dot = document.createElement('span');
-        dot.className = 'cal-dot';
-        dot.style.background = ev.color || '#5c7461';
-        const txt = document.createElement('span');
-        txt.className = 'cal-entry-text';
-        txt.textContent = ev.start_time && !ev.all_day ? `${ev.start_time} ${ev.title}` : ev.title;
-        btn.append(dot, txt);
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          state.selectedDate = iso;
-          renderDayPane('calendar');
-          openEventDialog(ev);
-        });
-      } else {
-        const t = item.data;
-        if (t.done) btn.classList.add('is-done');
-        const box = document.createElement('span');
-        box.className = 'cal-box';
-        const txt = document.createElement('span');
-        txt.className = 'cal-entry-text';
-        txt.textContent = t.title;
-        btn.append(box, txt);
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          state.selectedDate = iso;
-          renderDayPane('calendar');
-          openTaskDialog(t);
-        });
-      }
+      const dot = document.createElement('span');
+      dot.className = 'cal-dot';
+      dot.style.background = ev.color || '#5c7461';
+      const txt = document.createElement('span');
+      txt.className = 'cal-entry-text';
+      txt.textContent = ev.start_time && !ev.all_day ? `${ev.start_time} ${ev.title}` : ev.title;
+      btn.append(dot, txt);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.selectedDate = iso;
+        renderDayPane('calendar');
+        openEventDialog(ev);
+      });
       entries.appendChild(btn);
     }
-    if (combined.length > 3) {
+    if (events.length > 3) {
       const more = document.createElement('span');
       more.className = 'cal-more';
-      more.textContent = `+${combined.length - 3} more`;
+      more.textContent = `+${events.length - 3} more`;
       entries.appendChild(more);
     }
     cell.appendChild(entries);
 
-    if (combined.length > 0) {
+    if (events.length > 0) {
       const dots = document.createElement('div');
       dots.className = 'cal-mobile-dots';
       dots.setAttribute('aria-hidden', 'true');
-      for (const item of combined.slice(0, 4)) {
+      for (const ev of events.slice(0, 4)) {
         const dot = document.createElement('span');
         dot.className = 'cal-dot';
-        dot.style.background = item.type === 'event' ? (item.data.color || '#5c7461') : '#6f6d66';
+        dot.style.background = ev.color || '#5c7461';
         dots.appendChild(dot);
       }
       cell.appendChild(dots);
@@ -939,7 +917,7 @@ function renderWeekly() {
     head.innerHTML = `<div class="week-day">${WEEKDAY_SHORT[i]}</div><div class="week-num">${d.day}</div>`;
     col.appendChild(head);
 
-    const { tasks, events } = getItemsForDate(iso, { includeWeekly: true });
+    const { events } = getItemsForDate(iso, { includeWeekly: true });
     for (const ev of events) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -950,19 +928,6 @@ function renderWeekly() {
         state.selectedDate = iso;
         renderDayPane('weekly');
         openEventDialog(ev);
-      });
-      col.appendChild(btn);
-    }
-    for (const t of tasks) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `cal-entry${t.done ? ' is-done' : ''}`;
-      btn.innerHTML = `<span class="cal-box"></span><span class="cal-entry-text">${escapeHtml(t.title)}</span>`;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        state.selectedDate = iso;
-        renderDayPane('weekly');
-        openTaskDialog(t);
       });
       col.appendChild(btn);
     }
@@ -977,18 +942,17 @@ function renderDayPane(view = 'calendar') {
   const iso = state.selectedDate;
   const today = todayPlainIso();
   document.getElementById(`${prefix}-title`).textContent = formatHumanDate(iso);
-  const { tasks, events } = getItemsForDate(iso, { includeWeekly: isWeekly });
-  const total = tasks.length + events.length;
+  const { events } = getItemsForDate(iso, { includeWeekly: isWeekly });
   document.getElementById(`${prefix}-sub`).textContent =
-    `${iso === today ? 'Today · ' : ''}${total === 0 ? 'Nothing scheduled' : `${events.length} event${events.length === 1 ? '' : 's'}, ${tasks.length} task${tasks.length === 1 ? '' : 's'}`}`;
+    `${iso === today ? 'Today · ' : ''}${events.length === 0 ? 'Nothing scheduled' : `${events.length} event${events.length === 1 ? '' : 's'}`}`;
 
   const list = document.getElementById(`${prefix}-list`);
   list.innerHTML = '';
 
-  if (total === 0) {
+  if (events.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'empty-note';
-    empty.textContent = 'No events or due tasks on this day.';
+    empty.textContent = 'No events on this day.';
     list.appendChild(empty);
     return;
   }
@@ -1034,50 +998,6 @@ function renderDayPane(view = 'calendar') {
     editBtn.className = 'quiet-btn';
     editBtn.textContent = 'Edit';
     editBtn.addEventListener('click', () => openEventDialog(ev));
-
-    row.append(left, editBtn);
-    list.appendChild(row);
-  }
-
-  for (const t of tasks) {
-    const row = document.createElement('div');
-    row.className = 'day-row';
-
-    const left = document.createElement('div');
-    left.className = 'day-row-left';
-
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.className = 'task-cb';
-    cb.checked = t.done;
-    cb.setAttribute('aria-label', `Mark "${t.title}" complete`);
-    cb.addEventListener('change', () => toggleTask(t.id));
-
-    const info = document.createElement('div');
-    const title = document.createElement('div');
-    title.className = 'day-row-title';
-    title.textContent = t.title;
-    if (t.done) title.style.textDecoration = 'line-through';
-    info.appendChild(title);
-
-    const bits = [];
-    if (t.due_time) bits.push(t.due_time);
-    if (t.priority && t.priority !== 'none') bits.push(capitalize(t.priority));
-    if (t.recurrence && t.recurrence !== 'none') bits.push(capitalize(t.recurrence));
-    if (bits.length > 0) {
-      const meta = document.createElement('div');
-      meta.className = 'day-row-meta';
-      meta.textContent = bits.join(' · ');
-      info.appendChild(meta);
-    }
-
-    left.append(cb, info);
-
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'quiet-btn';
-    editBtn.textContent = 'Edit';
-    editBtn.addEventListener('click', () => openTaskDialog(t));
 
     row.append(left, editBtn);
     list.appendChild(row);
