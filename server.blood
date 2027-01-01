@@ -900,6 +900,8 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Post, "/api/notes/git/pull", 85u32)?
     b.add(http.Method.Post, "/api/notes/handwriting-to-md", 86u32)?
     b.add(http.Method.Post, "/api/notes/handwriting-save", 87u32)?
+    b.add(http.Method.Get, "/api/notes/attachments/{name}", 88u32)?
+    b.add(http.Method.Post, "/api/notes/attachments-prune", 89u32)?
 
     // Built-in two-way Google Calendar API v3 sync
     b.add(http.Method.Get, "/api/gcal/status", 90u32)?
@@ -1487,6 +1489,30 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             }
             let code: u16 = if res.ok { 200u16 } else { 400u16 }
             http.Response.json(code, res)
+        },
+
+        88u32 => {
+            let raw_name: str = req.param(0u64) ?? ""
+            let name: str = url_decode_query_val(raw_name)
+            match load_attachment(cfg, name) {
+                .Some(bytes) => {
+                    let r: http.Response = http.Response.bytes(200u16, move bytes)
+                    let r2: http.Response = r.with_content_type(attachment_content_type(name))
+                    let r3: http.Response = r2.with_header("Cache-Control", "private, max-age=300")
+                    r3.with_header("X-Content-Type-Options", "nosniff")
+                },
+                .None => http.Response.text(404u16, "Attachment not found\n"),
+            }
+        },
+        89u32 => {
+            let body: AttachmentPruneRequest = try { req.json<AttachmentPruneRequest>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let res: AttachmentPruneResponse = prune_orphan_sketches(cfg, body.dry_run)
+            if res.ok && res.deleted > 0u64 {
+                publish_vault_changed("attachments_pruned")
+            }
+            http.Response.json(if res.ok { 200u16 } else { 500u16 }, res)
         },
 
         // Built-in two-way Google Calendar API v3 sync

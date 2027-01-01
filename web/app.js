@@ -2449,10 +2449,35 @@ function appendInlineMarkdown(parent, text, linkMap) {
     const tok = m[0];
     if (tok.startsWith('![[')) {
       const inner = tok.slice(3, -2).trim();
-      const chip = document.createElement('span');
-      chip.className = 'embed-chip';
-      chip.textContent = `Embedded: ${inner}`;
-      parent.appendChild(chip);
+      const makeChip = () => {
+        const chip = document.createElement('span');
+        chip.className = 'embed-chip';
+        chip.textContent = `Embedded: ${inner}`;
+        return chip;
+      };
+      // Image embeds (saved sketches and pasted pictures) render inline from the
+      // Daily Note attachments folder; anything else stays a labelled chip.
+      const fileName = (inner.split('|')[0] || '').split('#')[0].trim().split('/').pop() || '';
+      if (/\.(png|jpe?g|gif|webp)$/i.test(fileName)) {
+        const src = `/api/notes/attachments/${encodeURIComponent(fileName)}`;
+        const link = document.createElement('a');
+        link.className = 'note-embed-link';
+        link.href = src;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.title = 'Open full size';
+        const img = document.createElement('img');
+        img.className = 'note-embed-img';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.alt = fileName;
+        img.src = src;
+        img.addEventListener('error', () => link.replaceWith(makeChip()), { once: true });
+        link.appendChild(img);
+        parent.appendChild(link);
+      } else {
+        parent.appendChild(makeChip());
+      }
     } else if (tok.startsWith('[[')) {
       const inner = tok.slice(2, -2).trim();
       const [rawTarget, rawAlias] = inner.split('|');

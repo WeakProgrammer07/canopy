@@ -3513,6 +3513,22 @@ body.is-handwriting .notes-rail {
   min-block-size: 28px;
 }
 
+.note-embed-link {
+  display: block;
+  max-width: min(100%, 720px);
+  margin: 8px 0;
+  line-height: 0;
+}
+
+.note-embed-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
 .embed-chip {
   display: inline-flex;
   align-items: center;

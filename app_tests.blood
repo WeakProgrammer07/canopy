@@ -1216,3 +1216,97 @@ test "health endpoint reports vault, sync jobs, cache and optional vision server
         }
     }
 }
+
+test "attachment names are validated strictly" {
+    assert is_safe_attachment_name("sketch-2026-12-31-p1-abc123.png")
+    assert is_safe_attachment_name("Photo 1.JPG")
+    assert !is_safe_attachment_name("")
+    assert !is_safe_attachment_name("../secret.png")
+    assert !is_safe_attachment_name("a/b.png")
+    assert !is_safe_attachment_name("a\\b.png")
+    assert !is_safe_attachment_name(".hidden.png")
+    assert !is_safe_attachment_name("C:evil.png")
+    assert !is_safe_attachment_name("notes.md")
+    assert !is_safe_attachment_name("diagram.svg")
+    assert !is_safe_attachment_name("page.html")
+    assert attachment_content_type("x.PNG") == "image/png"
+    assert attachment_content_type("x.jpeg") == "image/jpeg"
+    assert attachment_content_type("x.webp") == "image/webp"
+}
+
+test "sketch attachments are served safely and orphans are pruned only on request" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-attach-")?
+        defer { tmp.close() ?? () }
+
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        std.sys.Fs.make_dir_all(repo_dir)?
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            daily_notes_folder: "Daily",
+        }
+        seed_vault_if_empty(cfg)?
+        // A secret sitting next to the attachments folder must never be reachable
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, "Daily"))?
+        std.sys.write_text(std.path.join(repo_dir, "Daily/secret.png"), "not-an-attachment")?
+
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg.clone(),
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide { StateStore.Shared(s2), GcalTransport.Live, MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+            let png_b64: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            let save_a: http.Response = http.call(http.Method.Post, "/api/notes/handwriting-save", "Content-Type: application/json\r\n", std.json.encode(HandwritingSaveRequest { image_base64: png_b64.clone(), date: "2026-12-31", page_number: 1u64 }))
+            let a: HandwritingSaveResponse = std.json.decode<HandwritingSaveResponse>(save_a.body.as_bytes().to_str()?)?
+            let save_b: http.Response = http.call(http.Method.Post, "/api/notes/handwriting-save", "Content-Type: application/json\r\n", std.json.encode(HandwritingSaveRequest { image_base64: png_b64, date: "2026-12-31", page_number: 2u64 }))
+            let b: HandwritingSaveResponse = std.json.decode<HandwritingSaveResponse>(save_b.body.as_bytes().to_str()?)?
+            assert a.ok && b.ok && a.filename != b.filename
+
+            // Serving: correct bytes, content type, and hardening headers
+            let got: http.Response = http.call(http.Method.Get, "/api/notes/attachments/${a.filename}")
+            assert got.status == 200u16
+            assert got.header("Content-Type") == .Some("image/png")
+            assert got.header("X-Content-Type-Options") == .Some("nosniff")
+            let raw: [u8] = got.body.as_bytes()
+            assert raw.len() > 8u64
+            assert raw[0u64] == 137u8 && raw[1u64] == 80u8 && raw[2u64] == 78u8 && raw[3u64] == 71u8
+
+            // Path traversal, wrong types and unknown files are all plain 404s
+            assert http.call(http.Method.Get, "/api/notes/attachments/..%2Fsecret.png").status == 404u16
+            assert http.call(http.Method.Get, "/api/notes/attachments/%2e%2e%2fsecret.png").status == 404u16
+            assert http.call(http.Method.Get, "/api/notes/attachments/secret.png").status == 404u16
+            assert http.call(http.Method.Get, "/api/notes/attachments/2026-12-31.md").status == 404u16
+            assert http.call(http.Method.Get, "/api/notes/attachments/missing.png").status == 404u16
+
+            // Only note A embeds its sketch, so B is the orphan
+            let note: http.Response = http.call(http.Method.Put, "/api/notes/daily/2026-12-31", "Content-Type: application/json\r\n", std.json.encode(DailyNoteSaveRequest { content: "Notes\n\n${a.wikilink}\n" }))
+            assert note.status == 200u16
+
+            // Default request is a dry run: reports the orphan, deletes nothing
+            let dry: http.Response = http.call(http.Method.Post, "/api/notes/attachments-prune", "Content-Type: application/json\r\n", "{}")
+            assert dry.status == 200u16
+            let dry_res: AttachmentPruneResponse = std.json.decode<AttachmentPruneResponse>(dry.body.as_bytes().to_str()?)?
+            assert dry_res.dry_run
+            assert dry_res.sketches == 2u64
+            assert dry_res.orphans.len() == 1u64
+            assert dry_res.orphans[0u64] == b.filename
+            assert dry_res.deleted == 0u64
+            assert http.call(http.Method.Get, "/api/notes/attachments/${b.filename}").status == 200u16
+
+            // Explicit dry_run=false removes only the orphan
+            let real: http.Response = http.call(http.Method.Post, "/api/notes/attachments-prune", "Content-Type: application/json\r\n", "{\"dry_run\":false}")
+            let real_res: AttachmentPruneResponse = std.json.decode<AttachmentPruneResponse>(real.body.as_bytes().to_str()?)?
+            assert !real_res.dry_run
+            assert real_res.deleted == 1u64
+            assert http.call(http.Method.Get, "/api/notes/attachments/${b.filename}").status == 404u16
+            assert http.call(http.Method.Get, "/api/notes/attachments/${a.filename}").status == 200u16
+        }
+    }
+}

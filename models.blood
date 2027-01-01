@@ -508,3 +508,24 @@ pub struct HealthReport {
     pub ocr: HealthOcr = HealthOcr {},
     pub issues: Vec<str> = [],
 }
+
+// =========================================================================
+// Daily Note attachments (sketch PNGs saved under <Daily>/attachments)
+// =========================================================================
+
+@derive(std.Json, Eq, Copy)
+pub struct AttachmentPruneRequest {
+    // Defaults to a dry run so nothing is deleted unless explicitly requested.
+    pub dry_run: bool = true,
+}
+
+@derive(std.Json, Eq)
+pub struct AttachmentPruneResponse {
+    pub ok: bool = true,
+    pub dry_run: bool = true,
+    pub scanned_notes: u64 = 0u64,
+    pub sketches: u64 = 0u64,
+    pub orphans: Vec<str> = [],
+    pub deleted: u64 = 0u64,
+    pub error: str = "",
+}

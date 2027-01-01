@@ -507,3 +507,139 @@ pub fn inspect_obsidian_git_status(cfg: AppConfig, sync_rec: SyncRecord) -> GitS
     }
     inspect_git_status(obsidian_git_app_config(cfg), sync_rec)
 }
+
+// =========================================================================
+// Attachments (sketch images embedded as ![[name.png]])
+// =========================================================================
+
+pub fn attachments_dir(cfg: AppConfig) -> str {
+    std.path.join(daily_notes_dir(cfg), "attachments")
+}
+
+// Returns the response content type for an allowed image name, or "" when the
+// extension is not a plain raster image (SVG/HTML are never served).
+pub fn attachment_content_type(name: str) -> str {
+    let lower: str = std.text.ascii_lower_str(name)
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else {
+        ""
+    }
+}
+
+// Strict single-segment filename check: no separators, traversal, hidden files or control bytes.
+pub fn is_safe_attachment_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 200u64 {
+        return false
+    }
+    if name.starts_with(".") || name.contains("..") {
+        return false
+    }
+    for i in 0u64..name.len() {
+        let b: u8 = name.byte(i)
+        if b < 32u8 || b == 127u8 || b == 47u8 || b == 92u8 || b == 58u8 {
+            return false
+        }
+    }
+    !attachment_content_type(name).is_empty()
+}
+
+pub fn load_attachment(cfg: AppConfig, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if !is_safe_attachment_name(name) {
+        return .None
+    }
+    let full: str = std.path.join(attachments_dir(cfg), name)
+    let exists: bool = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return .None
+    }
+    let bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if bytes.len() > 10_485_760u64 {
+        return .None
+    }
+    .Some(bytes)
+}
+
+// Finds saved `sketch-*.png` files that no Daily Note embeds. Only notes inside
+// the Daily folder are scanned, so pass dry_run=true (the default) to review first.
+pub fn prune_orphan_sketches(cfg: AppConfig, dry_run: bool) -> AttachmentPruneResponse needs { std.sys.Fs } {
+    let notes_dir: str = daily_notes_dir(cfg)
+    let att_dir: str = attachments_dir(cfg)
+    let att_exists: bool = std.sys.Fs.exists(att_dir) catch { std.sys.IoError { .. } => false }
+    if !att_exists {
+        return AttachmentPruneResponse { dry_run: dry_run }
+    }
+
+    let corpus: Vec<str> = []
+    let scanned: u64 = 0u64
+    let note_entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(notes_dir) catch {
+        std.sys.IoError { .. } => return AttachmentPruneResponse {
+            ok: false,
+            dry_run: dry_run,
+            error: "Could not read the Daily notes folder.",
+        },
+    }
+    for i in 0u64..note_entries.len() {
+        let nm: str = note_entries[i].name.clone()
+        if !nm.ends_with(".md") {
+            continue
+        }
+        let raw: Vec<u8> = std.sys.Fs.read(std.path.join(notes_dir, nm)) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        corpus.push(std.text.from_utf8_lossy(raw))
+        scanned += 1u64
+    }
+
+    let att_entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(att_dir) catch {
+        std.sys.IoError { .. } => return AttachmentPruneResponse {
+            ok: false,
+            dry_run: dry_run,
+            error: "Could not read the attachments folder.",
+        },
+    }
+    let orphans: Vec<str> = []
+    let sketches: u64 = 0u64
+    let deleted: u64 = 0u64
+    for i in 0u64..att_entries.len() {
+        let nm: str = att_entries[i].name.clone()
+        if !nm.starts_with("sketch-") || !nm.ends_with(".png") || !is_safe_attachment_name(nm) {
+            continue
+        }
+        sketches += 1u64
+        let referenced: bool = for j in 0u64..corpus.len() {
+            if corpus[j].contains(nm) {
+                break true
+            }
+        } else {
+            false
+        }
+        if referenced {
+            continue
+        }
+        orphans.push(nm.clone())
+        if !dry_run {
+            let rm: Result<(), std.sys.IoError> = try std.sys.Fs.remove(std.path.join(att_dir, nm))
+            if rm is .Ok(_) {
+                deleted += 1u64
+            }
+        }
+    }
+    AttachmentPruneResponse {
+        ok: true,
+        dry_run: dry_run,
+        scanned_notes: scanned,
+        sketches: sketches,
+        orphans: orphans,
+        deleted: deleted,
+        error: "",
+    }
+}
