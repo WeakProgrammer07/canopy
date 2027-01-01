@@ -1997,7 +1997,7 @@ function populateSettingsModal() {
 
   // Handwriting vision model settings
   document.getElementById('cfg-ocr-provider').value = ['openai', 'gemini'].includes(cfg.ocr_provider) ? cfg.ocr_provider : 'ollama';
-  document.getElementById('cfg-ocr-model').value = cfg.ocr_model || 'qwen3.8:27b-mlx';
+  document.getElementById('cfg-ocr-model').value = cfg.ocr_model || 'qwen2.5vl:3b';
   document.getElementById('cfg-ocr-endpoint').value = cfg.ocr_endpoint || 'http://127.0.0.1:11434';
   document.getElementById('cfg-ocr-api-key').value = '';
 
@@ -2299,7 +2299,7 @@ function renderNotesView() {
   if (hwHint && state.snapshot?.config) {
     const c = state.snapshot.config;
     const prov = c.ocr_provider === 'openai' ? 'OpenAI-compatible' : (c.ocr_provider === 'gemini' ? 'Gemini' : 'Ollama');
-    hwHint.textContent = `Model: ${c.ocr_model || 'qwen3.8:27b-mlx'} (${prov})`;
+    hwHint.textContent = `Model: ${c.ocr_model || 'qwen2.5vl:3b'} (${prov})`;
   }
   const hwBtn = document.getElementById('btn-hw-convert');
   if (hwBtn) {
@@ -2586,8 +2586,8 @@ function exportHandwritePngDataUrl() {
   const cropW = Math.max(220, x1 - x0);
   const cropH = Math.max(120, y1 - y0);
 
-  // Cap max dimension to 1400px at 2x crisp resolution on pure white background
-  const scale = Math.min(2, 1400 / Math.max(cropW, cropH));
+  // Cap max dimension to 1024px at 2x crisp resolution on pure white background (fast on Raspberry Pi 8GB)
+  const scale = Math.min(2, 1024 / Math.max(cropW, cropH));
   const outW = Math.round(cropW * scale);
   const outH = Math.round(cropH * scale);
 
@@ -3215,7 +3215,7 @@ function bindEvents() {
       gcal_clear_credentials: false,
       ocr_provider: document.getElementById('cfg-ocr-provider').value,
       ocr_endpoint: document.getElementById('cfg-ocr-endpoint').value.trim() || 'http://127.0.0.1:11434',
-      ocr_model: document.getElementById('cfg-ocr-model').value.trim() || 'qwen3.8:27b-mlx',
+      ocr_model: document.getElementById('cfg-ocr-model').value.trim() || 'qwen2.5vl:3b',
       ocr_api_key: document.getElementById('cfg-ocr-api-key').value.trim(),
       ocr_clear_key: false,
     };

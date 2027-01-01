@@ -683,7 +683,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 gcal_readonly_calendars: body.gcal_readonly_calendars.trim(),
                 ocr_provider: next_ocr_provider,
                 ocr_endpoint: if body.ocr_endpoint.trim().is_empty() { "http://127.0.0.1:11434" } else { body.ocr_endpoint.trim() },
-                ocr_model: if body.ocr_model.trim().is_empty() { "qwen3.8:27b-mlx" } else { body.ocr_model.trim() },
+                ocr_model: if body.ocr_model.trim().is_empty() { "qwen2.5vl:3b" } else { body.ocr_model.trim() },
                 ocr_api_key: next_ocr_key,
             }
 

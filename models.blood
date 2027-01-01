@@ -131,7 +131,7 @@ pub struct AppConfig {
     // Handwriting-to-Markdown vision model settings
     pub ocr_provider: str = "ollama",
     pub ocr_endpoint: str = "http://127.0.0.1:11434",
-    pub ocr_model: str = "qwen3.8:27b-mlx",
+    pub ocr_model: str = "qwen2.5vl:3b",
     pub ocr_api_key: str = "",
 }
 
@@ -403,7 +403,7 @@ pub struct ConfigUpdateRequest {
     pub gcal_clear_credentials: bool = false,
     pub ocr_provider: str = "ollama",
     pub ocr_endpoint: str = "http://127.0.0.1:11434",
-    pub ocr_model: str = "qwen3.8:27b-mlx",
+    pub ocr_model: str = "qwen2.5vl:3b",
     pub ocr_api_key: str = "",
     pub ocr_clear_key: bool = false,
 }

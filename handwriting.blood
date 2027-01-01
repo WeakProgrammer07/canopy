@@ -109,6 +109,13 @@ priv struct OllamaChatMsg {
 priv struct OllamaChatRequest {
     pub model: str = "",
     pub stream: bool = false,
+    pub messages: Vec<OllamaChatMsg> = [],
+}
+
+@derive(std.Json)
+priv struct OllamaChatThinkRequest {
+    pub model: str = "",
+    pub stream: bool = false,
     pub think: bool = false,
     pub messages: Vec<OllamaChatMsg> = [],
 }
@@ -235,7 +242,7 @@ priv fn build_handwriting_prompt(date: str) -> str {
     } else {
         ""
     }
-    "Transcribe the handwritten notes in this image into clean Obsidian-compatible Markdown.${date_hint} Preserve headings (#, ##), bullet points (- ), checkboxes (- [ ] or - [x]), numbered lists, quotes (> ), math equations (LaTeX $...$ or $$...$$), and [[wikilinks]] if written. Do not add emojis, commentary, or explanations—output ONLY the transcribed Markdown. If the image is blank or unreadable, output an empty string."
+    "Transcribe the handwritten notes in this image word-for-word into clean Obsidian-compatible Markdown.${date_hint} Preserve headings (#, ##), bullet points (- ), checkboxes (- [ ] or - [x]), numbered lists, quotes (> ), math equations (LaTeX $...$ or $$...$$), and [[wikilinks]] if written. Do not guess missing words, do not add emojis, commentary, or explanations—output ONLY the transcribed Markdown. If the image is blank, output an empty string."
 }
 
 priv fn build_openai_vision_body(model: str, prompt: str, raw_b64: str) -> str {
@@ -254,7 +261,7 @@ priv fn build_gemini_vision_body(prompt: str, raw_b64: str) -> str {
 pub fn convert_handwriting_to_markdown(cfg: AppConfig, req: HandwritingConvertRequest) -> HandwritingConvertResponse needs { OcrTransport } {
     let raw_b64: str = strip_data_url_prefix(req.image_base64)
     let provider: str = if cfg.ocr_provider.trim().is_empty() { "ollama" } else { cfg.ocr_provider.trim() }
-    let model: str = if cfg.ocr_model.trim().is_empty() { "qwen3.8:27b-mlx" } else { cfg.ocr_model.trim() }
+    let model: str = if cfg.ocr_model.trim().is_empty() { "qwen2.5vl:3b" } else { cfg.ocr_model.trim() }
     let endpoint: str = trim_trailing_slash(if cfg.ocr_endpoint.trim().is_empty() {
         "http://127.0.0.1:11434"
     } else {
@@ -364,25 +371,36 @@ pub fn convert_handwriting_to_markdown(cfg: AppConfig, req: HandwritingConvertRe
         }
     }
 
-    // Default: Ollama (/api/chat with vision image + think: false for fast transcription)
+    // Default: Ollama (/api/chat with vision image; disable thinking only on reasoning-capable models so non-thinking models like qwen2.5vl:3b never 400)
     let url: str = if endpoint.ends_with("/api/chat") {
         endpoint.clone()
     } else {
         "${endpoint}/api/chat"
     }
-    let payload: OllamaChatRequest = OllamaChatRequest {
-        model: model.clone(),
-        stream: false,
-        think: false,
-        messages: [
-            OllamaChatMsg {
-                role: "user",
-                content: prompt,
-                images: [raw_b64],
-            },
-        ],
+    let m_lower: str = std.text.ascii_lower_str(model)
+    let is_thinking_model: bool = m_lower.contains("qwen3")
+        || m_lower.contains("deepseek")
+        || m_lower.contains("qwq")
+        || m_lower.contains("gpt-oss")
+    let msg: OllamaChatMsg = OllamaChatMsg {
+        role: "user",
+        content: prompt,
+        images: [raw_b64],
     }
-    let body: str = std.json.encode(payload)
+    let body: str = if is_thinking_model {
+        std.json.encode(OllamaChatThinkRequest {
+            model: model.clone(),
+            stream: false,
+            think: false,
+            messages: [move msg],
+        })
+    } else {
+        std.json.encode(OllamaChatRequest {
+            model: model.clone(),
+            stream: false,
+            messages: [move msg],
+        })
+    }
     let auth: str = if !cfg.ocr_api_key.trim().is_empty() { "Bearer ${cfg.ocr_api_key.trim()}" } else { "" }
     let resp: HttpApiResponse = OcrTransport.post_json(url, auth, "", body, 90u64)
     if resp.status < 200u16 || resp.status >= 300u16 {

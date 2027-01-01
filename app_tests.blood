@@ -759,7 +759,11 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
 priv layer MockOcrTransport: OcrTransport {
     fn post_json(url: str, _auth_header: str, _api_key_header: str, body: str, _timeout_sec: u64) -> HttpApiResponse {
         if url.contains("/api/chat") {
-            assert body.contains("\"think\":false")
+            if body.contains("qwen2.5vl") {
+                assert !body.contains("\"think\"")
+            } else if body.contains("qwen3") {
+                assert body.contains("\"think\":false")
+            }
             return HttpApiResponse {
                 status: 200u16,
                 body: "{\"message\":{\"content\":\"<think>reading strokes</think>\\n```markdown\\n## Lecture Notes\\n- Review [[Binary Trees]]\\n- [ ] Finish lab 3\\n```\"}}",
@@ -798,7 +802,7 @@ test "handwriting OCR markdown cleanup and HTTP endpoint (Ollama, OpenAI, Gemini
             repo_path: repo_dir.clone(),
             ocr_provider: "ollama",
             ocr_endpoint: "http://127.0.0.1:11434",
-            ocr_model: "qwen3.8:27b-mlx",
+            ocr_model: "qwen2.5vl:3b",
         }
         seed_vault_if_empty(cfg)?
 
