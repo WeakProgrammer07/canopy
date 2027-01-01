@@ -227,10 +227,22 @@ function getStoredTheme() {
   try { return localStorage.getItem('color-scheme'); } catch (_) { return null; }
 }
 
+function syncBrowserThemeColor() {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) return;
+  requestAnimationFrame(() => {
+    const bg = getComputedStyle(document.body).backgroundColor;
+    if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+      meta.content = bg;
+    }
+  });
+}
+
 function applyThemeMeta(stored) {
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.content = stored === 'light' || stored === 'dark' ? stored : 'light dark';
   updateThemeControlsUI();
+  syncBrowserThemeColor();
   if (state.activeView === 'notes' && state.noteTab === 'handwrite') {
     requestAnimationFrame(() => resizeAndRedrawHandwriteCanvas());
   }
@@ -248,6 +260,8 @@ function applyPalette(palette) {
   for (const r of document.querySelectorAll('#palette-selector input[name="palette"]')) {
     r.checked = r.value === next;
   }
+  updateThemeControlsUI();
+  syncBrowserThemeColor();
 }
 
 function updateThemeControlsUI() {
@@ -264,6 +278,10 @@ function updateThemeControlsUI() {
   if (sysLabel) {
     sysLabel.textContent = `System (${systemDarkMq.matches ? 'dark' : 'light'})`;
   }
+  const resetBtn = document.getElementById('btn-reset-appearance');
+  if (resetBtn) {
+    resetBtn.hidden = value === 'system' && palette === 'forest';
+  }
 }
 
 function setThemePreference(choice) {
@@ -274,7 +292,10 @@ function setThemePreference(choice) {
   applyThemeMeta(choice === 'system' ? null : choice);
 }
 
-systemDarkMq.addEventListener('change', updateThemeControlsUI);
+systemDarkMq.addEventListener('change', () => {
+  updateThemeControlsUI();
+  syncBrowserThemeColor();
+});
 window.addEventListener('storage', (e) => {
   if (e.key === 'color-scheme') applyThemeMeta(e.newValue);
   if (e.key === 'canopy-palette') applyPalette(e.newValue || 'forest');
@@ -3485,6 +3506,12 @@ function bindEvents() {
       if (r.checked) applyPalette(r.value);
     });
   }
+
+  document.getElementById('btn-reset-appearance')?.addEventListener('click', () => {
+    setThemePreference('system');
+    applyPalette('forest');
+    showToast('Reset appearance to default (Forest).');
+  });
 }
 
 // =========================================================================
