@@ -471,6 +471,30 @@ priv fn hex_val(b: u8) -> Option<u8> {
     .None
 }
 
+priv fn url_decode_path_segment(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b == 37u8 && i + 2u64 < n {
+            let hi: Option<u8> = hex_val(s.byte(i + 1u64))
+            let lo: Option<u8> = hex_val(s.byte(i + 2u64))
+            if hi is .Some(h) && lo is .Some(l) {
+                out.push_byte(h * 16u8 + l)
+                i += 3u64
+                continue
+            }
+            out.push_byte(b)
+            i += 1u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    out.to_str() ?? ""
+}
+
 priv fn url_decode_query_val(s: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
     let n: u64 = s.len()
@@ -601,9 +625,11 @@ pub fn build_health_report(probe_ocr: bool) -> HealthReport needs { StateStore, 
 
     let vroot: str = vault_root(cfg)
     let vault_exists: bool = std.sys.Fs.exists(vroot) catch { std.sys.IoError { .. } => false }
-    let vault: VaultCache = load_vault_cached(cfg)
-    if !vault_exists {
+    let vault: VaultCache = if vault_exists {
+        load_vault_cached(cfg)
+    } else {
         issues.push("Vault folder is missing: ${vroot}")
+        VaultCache { root: vroot.clone(), tasks: [], lists: [], events: [], pomodoro: PomodoroFileData { config: PomodoroConfig {}, sessions: [] } }
     }
     if !sync.last_sync_ok {
         issues.push("Last vault sync failed: ${sync.last_sync_message}")
@@ -1493,7 +1519,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
 
         88u32 => {
             let raw_name: str = req.param(0u64) ?? ""
-            let name: str = url_decode_query_val(raw_name)
+            let name: str = url_decode_path_segment(raw_name)
             match load_attachment(cfg, name) {
                 .Some(bytes) => {
                     let r: http.Response = http.Response.bytes(200u16, move bytes)

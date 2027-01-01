@@ -568,31 +568,23 @@ pub fn load_attachment(cfg: AppConfig, name: str) -> Option<Vec<u8>> needs { std
     .Some(bytes)
 }
 
-// Finds saved `sketch-*.png` files that no Daily Note embeds. Only notes inside
-// the Daily folder are scanned, so pass dry_run=true (the default) to review first.
+// Finds saved `sketch-*.png` files that no Markdown note in the notes repo
+// embeds. Defaults to dry_run=true so you can review before deleting anything.
 pub fn prune_orphan_sketches(cfg: AppConfig, dry_run: bool) -> AttachmentPruneResponse needs { std.sys.Fs } {
-    let notes_dir: str = daily_notes_dir(cfg)
+    let repo_root: str = notes_repo_root(cfg)
     let att_dir: str = attachments_dir(cfg)
     let att_exists: bool = std.sys.Fs.exists(att_dir) catch { std.sys.IoError { .. } => false }
     if !att_exists {
         return AttachmentPruneResponse { dry_run: dry_run }
     }
 
+    let md_files: Vec<str> = []
+    collect_vault_md_files(repo_root, "", mut md_files, 0u64)
+
     let corpus: Vec<str> = []
     let scanned: u64 = 0u64
-    let note_entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(notes_dir) catch {
-        std.sys.IoError { .. } => return AttachmentPruneResponse {
-            ok: false,
-            dry_run: dry_run,
-            error: "Could not read the Daily notes folder.",
-        },
-    }
-    for i in 0u64..note_entries.len() {
-        let nm: str = note_entries[i].name.clone()
-        if !nm.ends_with(".md") {
-            continue
-        }
-        let raw: Vec<u8> = std.sys.Fs.read(std.path.join(notes_dir, nm)) catch {
+    for i in 0u64..md_files.len() {
+        let raw: Vec<u8> = std.sys.Fs.read(std.path.join(repo_root, md_files[i])) catch {
             std.sys.IoError { .. } => continue,
         }
         corpus.push(std.text.from_utf8_lossy(raw))
