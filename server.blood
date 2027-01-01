@@ -1320,6 +1320,16 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             http.Response.json(code, resp)
         },
         62u32 => {
+            if !StateStore.try_acquire_job("git") {
+                return http.Response.json(409u16, GitActionResponse {
+                    ok: false,
+                    message: "A vault sync is already running in the background. Try again in a moment.",
+                    stdout: "",
+                    stderr: "",
+                    git_status: inspect_git_status(cfg, StateStore.get_sync()),
+                })
+            }
+            defer StateStore.release_job("git")
             let res: GitCmdResult = git_pull(cfg)
             let msg: str = if res.ok {
                 if res.stdout.is_empty() { "Already up to date." } else { res.stdout.clone() }
@@ -1345,6 +1355,16 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             })
         },
         63u32 => {
+            if !StateStore.try_acquire_job("git") {
+                return http.Response.json(409u16, GitActionResponse {
+                    ok: false,
+                    message: "A vault sync is already running in the background. Try again in a moment.",
+                    stdout: "",
+                    stderr: "",
+                    git_status: inspect_git_status(cfg, StateStore.get_sync()),
+                })
+            }
+            defer StateStore.release_job("git")
             let c_res: GitCmdResult = git_commit_changes(cfg, "")
             let res: GitCmdResult = if c_res.ok { git_push(cfg) } else { c_res }
             let msg: str = if res.ok {
@@ -1371,6 +1391,16 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             })
         },
         64u32 => {
+            if !StateStore.try_acquire_job("git") {
+                return http.Response.json(409u16, GitActionResponse {
+                    ok: false,
+                    message: "A vault sync is already running in the background. Try again in a moment.",
+                    stdout: "",
+                    stderr: "",
+                    git_status: inspect_git_status(cfg, StateStore.get_sync()),
+                })
+            }
+            defer StateStore.release_job("git")
             let res: GitCmdResult = git_init_repo(cfg)
             let msg: str = if res.ok { "Initialized Git repository." } else { res.stderr.clone() }
             let rec: SyncRecord = SyncRecord {
@@ -1395,6 +1425,16 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             let body: GitRemoteRequest = try { req.json<GitRemoteRequest>()? } catch {
                 http.Answered { answer } => return answer,
             }
+            if !StateStore.try_acquire_job("git") {
+                return http.Response.json(409u16, GitActionResponse {
+                    ok: false,
+                    message: "A vault sync is already running in the background. Try again in a moment.",
+                    stdout: "",
+                    stderr: "",
+                    git_status: inspect_git_status(cfg, StateStore.get_sync()),
+                })
+            }
+            defer StateStore.release_job("git")
             let res: GitCmdResult = git_set_remote(cfg, body.remote_url)
             let msg: str = if res.ok { "Updated remote 'origin'." } else { res.stderr.clone() }
             let gstatus: GitStatus = inspect_git_status(cfg, StateStore.get_sync())

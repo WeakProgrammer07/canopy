@@ -114,11 +114,11 @@ pub layer GcalTransport.Live(temp_dir: str): GcalTransport needs { std.sys.Proce
             let _rm3: Result<(), std.sys.IoError> = try std.sys.Fs.remove(sig_path)
         }
 
-        let w1: Result<(), std.sys.IoError> = try std.sys.write_text(key_path, private_key_pem)
+        let w1: Result<(), std.sys.IoError> = try write_private_text_atomic(key_path, private_key_pem)
         if w1 is .Err(e) {
             return .Err("Failed writing temp key: ${std.sys.IoKind.message(e.kind)}")
         }
-        let w2: Result<(), std.sys.IoError> = try std.sys.write_text(in_path, signing_input)
+        let w2: Result<(), std.sys.IoError> = try write_private_text_atomic(in_path, signing_input)
         if w2 is .Err(e) {
             return .Err("Failed writing JWT input: ${std.sys.IoKind.message(e.kind)}")
         }

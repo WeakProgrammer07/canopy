@@ -20,7 +20,7 @@ pub layer OcrTransport.Live: OcrTransport needs { std.sys.Process, std.sys.Fs, s
             let _rm: Result<(), std.sys.IoError> = try std.sys.Fs.remove(req_path)
         }
 
-        let w: Result<(), std.sys.IoError> = try std.sys.write_text(req_path, body)
+        let w: Result<(), std.sys.IoError> = try write_private_text_atomic(req_path, body)
         if w is .Err(e) {
             return HttpApiResponse {
                 status: 0u16,
@@ -169,23 +169,6 @@ priv struct OllamaChatResponse {
 }
 
 @derive(std.Json)
-priv struct OpenAiImageUrl {
-    pub url: str = "",
-}
-
-@derive(std.Json)
-priv struct OpenAiContentPart {
-    pub r#type: str = "text",
-    pub text: str = "",
-}
-
-@derive(std.Json)
-priv struct OpenAiImagePart {
-    pub r#type: str = "image_url",
-    pub image_url: OpenAiImageUrl = OpenAiImageUrl {},
-}
-
-@derive(std.Json)
 priv struct OpenAiChoiceMsg {
     pub content: str = "",
 }
@@ -198,12 +181,6 @@ priv struct OpenAiChoice {
 @derive(std.Json)
 priv struct OpenAiChatResponse {
     pub choices: Vec<OpenAiChoice> = [],
-}
-
-@derive(std.Json)
-priv struct GeminiInlineData {
-    pub mime_type: str = "image/png",
-    pub data: str = "",
 }
 
 @derive(std.Json)
