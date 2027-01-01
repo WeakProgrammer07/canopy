@@ -2660,6 +2660,23 @@ dialog.modal::backdrop {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* While Handwrite tab is open, prevent resting palm/wrist on iPad from selecting or highlighting surrounding UI text */
+body.is-handwriting,
+body.is-handwriting * {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+body.is-handwriting input,
+body.is-handwriting textarea {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .handwrite-bar {

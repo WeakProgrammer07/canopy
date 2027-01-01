@@ -532,11 +532,16 @@ function renderAll() {
   if (drawerEl.open) renderDrawerContents();
 }
 
+function updateHandwritingBodyClass() {
+  document.body.classList.toggle('is-handwriting', state.activeView === 'notes' && state.noteTab === 'handwrite');
+}
+
 function setActiveView(view) {
   state.activeView = view;
   state.tagFilter = '';
   state.editingListItemId = '';
   if (drawerEl.open) closeMobileDrawer();
+  updateHandwritingBodyClass();
   renderAll();
 }
 
@@ -2100,6 +2105,7 @@ function setNoteTab(tab) {
   } else {
     hwPanel.setAttribute('hidden', 'until-found');
   }
+  updateHandwritingBodyClass();
 }
 
 function appendInlineMarkdown(parent, text, linkMap) {
@@ -2678,6 +2684,15 @@ function setupHandwriteCanvas() {
   canvas.addEventListener('touchmove', blockTouchGesture, { passive: false });
   canvas.addEventListener('gesturestart', blockTouchGesture, { passive: false });
 
+  // Prevent iPadOS Safari from selecting/highlighting surrounding UI text when resting a palm outside the canvas
+  document.addEventListener('selectstart', (e) => {
+    if (!document.body.classList.contains('is-handwriting')) return;
+    const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+    if (tag !== 'input' && tag !== 'textarea') {
+      e.preventDefault();
+    }
+  });
+
   const isLikelyPalmTouch = (e) => {
     if (e.pointerType !== 'touch') return false;
     // Large contact area (palm/wrist/side of hand) vs fingertip (~12-25px)
@@ -2728,6 +2743,7 @@ function setupHandwriteCanvas() {
 
     if (e.pointerType === 'pen') {
       state.hw.lastPenTime = Date.now();
+      try { window.getSelection()?.removeAllRanges(); } catch (_) {}
       // Auto-enable palm rejection as soon as an Apple Pencil / stylus is detected
       if (!state.hw.pencilOnly) {
         state.hw.pencilOnly = true;
@@ -2776,6 +2792,7 @@ function setupHandwriteCanvas() {
     }
     if (e.pointerType === 'pen') {
       state.hw.lastPenTime = Date.now();
+      try { window.getSelection()?.removeAllRanges(); } catch (_) {}
     }
     e.preventDefault();
     const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
@@ -2798,6 +2815,7 @@ function setupHandwriteCanvas() {
     if (!state.hw.activeStroke || e.pointerId !== state.hw.activePointerId) return;
     if (e.pointerType === 'pen') {
       state.hw.lastPenTime = Date.now();
+      try { window.getSelection()?.removeAllRanges(); } catch (_) {}
     }
     if (state.hw.activeStroke.points.length > 0) {
       state.hw.activeStroke.ts = Date.now();
