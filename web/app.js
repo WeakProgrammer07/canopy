@@ -1048,6 +1048,10 @@ function renderWeeklyTimeline(board, weekStart, today) {
   const HOUR_PX = 48;
   const MIN_START = START_HOUR * 60;
   const MIN_END = END_HOUR * 60;
+  const weekEnd = addDaysIso(weekStart, 6);
+  const activeDayIso = (state.selectedDate >= weekStart && state.selectedDate <= weekEnd)
+    ? state.selectedDate
+    : ((today >= weekStart && today <= weekEnd) ? today : weekStart);
 
   const scroller = document.createElement('div');
   scroller.className = 'week-timeline-scroll';
@@ -1068,10 +1072,17 @@ function renderWeeklyTimeline(board, weekStart, today) {
     const items = getItemsForDate(iso, { includeWeekly: true });
     dayData.push({ iso, d, idx: i, ...items });
 
+    const dotCount = Math.min(3, items.events.length + items.tasks.length);
+    const dotsHtml = dotCount > 0
+      ? `<div class="week-head-dots">${items.events.slice(0, 3).map(ev => `<span class="week-head-dot" style="background:${escapeHtml(ev.color || '#5c7461')}"></span>`).join('')}${items.tasks.slice(0, Math.max(0, 3 - items.events.length)).map(() => '<span class="week-head-dot is-task"></span>').join('')}</div>`
+      : '';
+
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `week-timeline-day-head${iso === today ? ' is-today' : ''}${iso === state.selectedDate ? ' is-selected' : ''}`;
-    btn.innerHTML = `<div class="week-day">${WEEKDAY_SHORT[i]}</div><div class="week-num">${d.day}</div>`;
+    const isActive = iso === activeDayIso;
+    btn.className = `week-timeline-day-head${iso === today ? ' is-today' : ''}${iso === state.selectedDate ? ' is-selected' : ''}${isActive ? ' is-active-day' : ''}`;
+    btn.setAttribute('aria-pressed', String(isActive));
+    btn.innerHTML = `<div class="week-day">${WEEKDAY_SHORT[i]}</div><div class="week-num">${d.day}</div>${dotsHtml}`;
     btn.addEventListener('click', () => {
       state.selectedDate = iso;
       renderWeekly();
@@ -1092,7 +1103,7 @@ function renderWeeklyTimeline(board, weekStart, today) {
   const timedByDay = [];
   for (const day of dayData) {
     const cell = document.createElement('div');
-    cell.className = `week-timeline-allday-cell${day.iso === state.selectedDate ? ' is-selected' : ''}`;
+    cell.className = `week-timeline-allday-cell${day.iso === state.selectedDate ? ' is-selected' : ''}${day.iso === activeDayIso ? ' is-active-day' : ''}`;
     const timed = [];
 
     for (const ev of day.events) {
@@ -1160,7 +1171,7 @@ function renderWeeklyTimeline(board, weekStart, today) {
   for (let i = 0; i < 7; i++) {
     const day = dayData[i];
     const col = document.createElement('div');
-    col.className = `week-timeline-col${day.iso === state.selectedDate ? ' is-selected' : ''}`;
+    col.className = `week-timeline-col${day.iso === state.selectedDate ? ' is-selected' : ''}${day.iso === activeDayIso ? ' is-active-day' : ''}`;
 
     for (let h = START_HOUR; h < END_HOUR; h++) {
       const slot = document.createElement('button');
