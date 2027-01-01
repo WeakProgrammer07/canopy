@@ -2,6 +2,20 @@ namespace canopy
 
 pub const LIVE_TOPIC: str = "canopy"
 
+pub struct VaultCache {
+    pub root: str,
+    pub tasks: Vec<TaskItem>,
+    pub lists: Vec<CustomList>,
+    pub events: Vec<CalendarEvent>,
+    pub pomodoro: PomodoroFileData,
+}
+
+pub struct VaultCacheStats {
+    pub hits: u64 = 0u64,
+    pub misses: u64 = 0u64,
+    pub cached: bool = false,
+}
+
 pub struct ServerState {
     pub config_path: str,
     pub web_dir: str,
@@ -12,6 +26,9 @@ pub struct ServerState {
     pub gcal_token: GcalTokenCache = GcalTokenCache {},
     pub timer: TimerState,
     pub revision: u64 = 1u64,
+    pub vault_cache: Option<VaultCache> = .None,
+    pub cache_hits: u64 = 0u64,
+    pub cache_misses: u64 = 0u64,
 }
 
 pub service StateStore {
@@ -31,6 +48,10 @@ pub service StateStore {
     fn set_gcal_token(move tok: GcalTokenCache)
     fn set_timer(move t: TimerState)
     fn bump_revision() -> u64
+    fn get_vault_cache(root: str) -> Option<VaultCache>
+    fn set_vault_cache(move c: VaultCache, at_revision: u64)
+    fn invalidate_vault_cache()
+    fn get_cache_stats() -> VaultCacheStats
 }
 
 pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>): StateStore {
@@ -85,9 +106,46 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
             s.revision
         })
     }
+    fn get_vault_cache(root: str) -> Option<VaultCache> {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let hit: Option<VaultCache> = match s.vault_cache.clone() {
+                .Some(c) => if c.root == root { .Some(c) } else { .None },
+                .None => .None,
+            }
+            if hit is .Some(_) {
+                s.cache_hits += 1u64
+            } else {
+                s.cache_misses += 1u64
+            }
+            hit
+        })
+    }
+    fn set_vault_cache(move c: VaultCache, at_revision: u64) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            // Only store if nothing invalidated the vault while it was being read.
+            if s.revision == at_revision {
+                s.vault_cache = .Some(move c)
+            }
+        })
+    }
+    fn invalidate_vault_cache() {
+        std.sync.Shared.with_mutex(state, { mut s => s.vault_cache = .None })
+    }
+    fn get_cache_stats() -> VaultCacheStats {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            VaultCacheStats {
+                hits: s.cache_hits,
+                misses: s.cache_misses,
+                cached: s.vault_cache is .Some(_),
+            }
+        })
+    }
 }
 
 pub fn publish_vault_changed(reason: str) needs { StateStore, http.SseHub } {
+    // Any vault mutation (local API write, git pull, Obsidian edit seen by the
+    // file watcher) drops the in-memory snapshot so the next read re-parses.
+    StateStore.invalidate_vault_cache()
     let rev: u64 = StateStore.bump_revision()
     let data: str = "{\"revision\":$rev,\"reason\":\"$reason\"}"
     let _sent: u64 = http.SseHub.publish(LIVE_TOPIC, http.SseFrame {
@@ -386,10 +444,26 @@ priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, st
     let cfg: AppConfig = StateStore.get_config()
     let sync: SyncRecord = StateStore.get_sync()
     let obs_sync: SyncRecord = StateStore.get_obsidian_sync()
-    let tasks: Vec<TaskItem> = load_all_tasks(cfg)
-    let lists: Vec<CustomList> = load_all_lists(cfg)
-    let events: Vec<CalendarEvent> = load_all_events(cfg)
-    let pomo: PomodoroFileData = load_pomodoro_file(cfg)
+    let vroot: str = vault_root(cfg)
+    let vault: VaultCache = match StateStore.get_vault_cache(vroot) {
+        .Some(c) => c,
+        .None => {
+            let rev_before: u64 = StateStore.get_revision()
+            let fresh: VaultCache = VaultCache {
+                root: vroot.clone(),
+                tasks: load_all_tasks(cfg),
+                lists: load_all_lists(cfg),
+                events: load_all_events(cfg),
+                pomodoro: load_pomodoro_file(cfg),
+            }
+            StateStore.set_vault_cache(fresh.clone(), rev_before)
+            fresh
+        },
+    }
+    let tasks: Vec<TaskItem> = vault.tasks.clone()
+    let lists: Vec<CustomList> = vault.lists.clone()
+    let events: Vec<CalendarEvent> = vault.events.clone()
+    let pomo: PomodoroFileData = vault.pomodoro.clone()
     let gstatus: GitStatus = inspect_git_status(cfg, sync)
     let obs_gstatus: GitStatus = inspect_obsidian_git_status(cfg, obs_sync)
     let gcal_st: GcalSyncStatus = make_gcal_status(cfg, StateStore.get_gcal_status())

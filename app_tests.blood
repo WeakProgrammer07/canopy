@@ -944,3 +944,74 @@ test "atomic writes replace files without leaving temp files and persist vault d
         }
     }
 }
+
+test "snapshot cache serves repeat reads from memory and invalidates on writes and external edits" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-cache-")?
+        defer { tmp.close() ?? () }
+
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        std.sys.Fs.make_dir_all(repo_dir)?
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            subfolder: "",
+            auto_sync_minutes: 0u64,
+            commit_message_prefix: "vault backup",
+            pull_before_push: true,
+        }
+        seed_vault_if_empty(cfg)?
+        save_all_tasks(cfg, [TaskItem { id: "t_cache1", title: "Cached task" }])?
+
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg.clone(),
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide { StateStore.Shared(s2), GcalTransport.Live, OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+            // First read parses the vault (miss) and fills the cache
+            let r1: http.Response = http.call(http.Method.Get, "/api/state")
+            assert r1.status == 200u16
+            let snap1: WorkspaceSnapshot = std.json.decode<WorkspaceSnapshot>(r1.body.as_bytes().to_str()?)?
+            assert snap1.tasks.len() == 1u64
+            let st1: VaultCacheStats = StateStore.get_cache_stats()
+            assert st1.misses == 1u64
+            assert st1.hits == 0u64
+            assert st1.cached
+
+            // Second read is served from memory even though the file changed on disk
+            // (no invalidation signal yet), proving disk is not re-parsed.
+            save_all_tasks(cfg, [TaskItem { id: "t_cache1", title: "Cached task" }, TaskItem { id: "t_cache2", title: "Edited outside" }])?
+            let r2: http.Response = http.call(http.Method.Get, "/api/state")
+            let snap2: WorkspaceSnapshot = std.json.decode<WorkspaceSnapshot>(r2.body.as_bytes().to_str()?)?
+            assert snap2.tasks.len() == 1u64
+            assert StateStore.get_cache_stats().hits == 1u64
+
+            // The file watcher / any mutation calls publish_vault_changed, which drops the cache
+            publish_vault_changed("fs_watch")
+            assert !StateStore.get_cache_stats().cached
+            let r3: http.Response = http.call(http.Method.Get, "/api/state")
+            let snap3: WorkspaceSnapshot = std.json.decode<WorkspaceSnapshot>(r3.body.as_bytes().to_str()?)?
+            assert snap3.tasks.len() == 2u64
+            assert StateStore.get_cache_stats().misses == 2u64
+
+            // API writes invalidate too: toggling a task is visible on the very next read
+            let toggle: http.Response = http.call(http.Method.Post, "/api/tasks/t_cache1/toggle")
+            assert toggle.status == 200u16
+            let r4: http.Response = http.call(http.Method.Get, "/api/state")
+            let snap4: WorkspaceSnapshot = std.json.decode<WorkspaceSnapshot>(r4.body.as_bytes().to_str()?)?
+            let done_count: u64 = 0u64
+            for i in 0u64..snap4.tasks.len() {
+                if snap4.tasks[i].id == "t_cache1" && snap4.tasks[i].done {
+                    done_count += 1u64
+                }
+            }
+            assert done_count == 1u64
+        }
+    }
+}
