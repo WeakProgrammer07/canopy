@@ -151,18 +151,20 @@ pub layer WatchSignalStore.Shared(sig_box: std.sync.Shared<std.sync.Mutex<WatchS
     }
 }
 
-// Runs slow git pull/push work on its own thread so a slow remote can never
-// stall HTTP requests on the reactor. (Google Calendar sync stays on the ticker:
-// its transport shells out through host capabilities that Blood does not allow
-// inside worker threads.)
-pub fn run_sync_worker_steps() needs { StateStore, WatchSignalStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+// Runs slow git pull/push and Google Calendar sync work on its own thread so
+// slow remotes or API timeouts can never stall HTTP requests on the reactor.
+pub fn run_sync_worker_steps() needs { StateStore, WatchSignalStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let git_reason: str = auto_sync_step()
     if !git_reason.is_empty() {
         WatchSignalStore.push_reason(git_reason)
     }
+    let gcal_reason: str = gcal_auto_sync_step()
+    if !gcal_reason.is_empty() {
+        WatchSignalStore.push_reason(gcal_reason)
+    }
 }
 
-priv fn run_sync_worker_loop(sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>) needs { StateStore, WatchSignalStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn run_sync_worker_loop(sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>) needs { StateStore, WatchSignalStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let next_run_ms: u64 = now_wall_ms() + 15_000u64
     loop {
         let should_stop: bool = std.sync.Shared.with_mutex(sig_box, { mut s => s.stop })
@@ -179,10 +181,10 @@ priv fn run_sync_worker_loop(sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal
 
 // Thread entry point: the stateful layers are provided here (inside a helper)
 // because layer state cannot live on the spawning `provide` frame.
-priv fn run_sync_worker_thread(move args: (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>)) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
-    let (st_box, sg_box): (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>) = move args
+priv fn run_sync_worker_thread(move args: (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>, str)) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let (st_box, sg_box, tmp_dir): (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>, str) = move args
     let sg_for_layer: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.share(sg_box)
-    provide { StateStore.Shared(st_box), WatchSignalStore.Shared(sg_for_layer) } {
+    provide { StateStore.Shared(st_box), WatchSignalStore.Shared(sg_for_layer), GcalTransport.Live(tmp_dir) } {
         run_sync_worker_loop(sg_box)
     }
     std.sync.Shared.release_mutex(move sg_for_layer)
@@ -190,7 +192,7 @@ priv fn run_sync_worker_thread(move args: (std.sync.Shared<std.sync.Mutex<Server
     std.sync.Shared.release_mutex(move st_box)
 }
 
-pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
+pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
     fn on_tick(now_ms: u64) -> http.TickAction {
         check_timer_expiry_tick()
         let cfg: AppConfig = StateStore.get_config()
@@ -205,10 +207,6 @@ pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, GcalTr
         }
         if WatchSignalStore.should_run_auto_sync(now_ms) {
             publish_sse_ping()
-            let gcal_reason: str = gcal_auto_sync_step()
-            if !gcal_reason.is_empty() {
-                publish_vault_changed(gcal_reason)
-            }
         }
         http.TickAction.Continue
     }
@@ -354,17 +352,18 @@ pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, s
             }
         }
 
+        let tmp_dir: str = temp_base_dir()
         let state_for_worker: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared_state)
         let sig_for_worker: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.share(sig_box)
-        let worker_thread_res: Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<(std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>)>> = std.sys.Thread.spawn(
-            (move state_for_worker, move sig_for_worker),
+        let worker_thread_res: Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<(std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>, str)>> = std.sys.Thread.spawn(
+            (move state_for_worker, move sig_for_worker, tmp_dir.clone()),
             std.sys.Thread.Options { name: .Some("canopy-sync") },
             { move args => run_sync_worker_thread(move args) },
         )
         let worker_thread: Option<std.sys.Thread<()>> = match move worker_thread_res {
             .Ok(t) => .Some(move t),
             .Err(err) => {
-                let (st_box, sg_box): (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>) = move err.arg
+                let (st_box, sg_box, _td): (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>, str) = move err.arg
                 std.sync.Shared.release_mutex(move st_box)
                 std.sync.Shared.release_mutex(move sg_box)
                 .None
@@ -401,7 +400,7 @@ pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         provide {
             StateStore.Shared(state_for_app),
             WatchSignalStore.Shared(sig_for_ticker),
-            GcalTransport.Live,
+            GcalTransport.Live(tmp_dir),
             OcrTransport.Live,
             http.SseHub.Memory(http.SseHubConfig {}),
             CanopyExchange,

@@ -10,12 +10,12 @@ pub struct HttpApiResponse {
     pub error: str = "",
 }
 
-pub service GcalTransport {
+pub shareable service GcalTransport {
     fn request(method: str, url: str, auth_header: str, content_type: str, body: str) -> HttpApiResponse
     fn sign_rs256(private_key_pem: str, signing_input: str) -> Result<str, str>
 }
 
-priv fn temp_base_dir() -> str needs { std.sys.Env } {
+pub fn temp_base_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("TMPDIR") is .Some(d) {
         if !d.trim().is_empty() {
             return d.trim()
@@ -34,7 +34,7 @@ priv fn temp_base_dir() -> str needs { std.sys.Env } {
     "/tmp"
 }
 
-pub layer GcalTransport.Live: GcalTransport needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+pub layer GcalTransport.Live(temp_dir: str): GcalTransport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     fn request(method: str, url: str, auth_header: str, content_type: str, body: str) -> HttpApiResponse {
         let cmd: std.sys.Command = std.sys.command("curl")
         std.sys.arg(mut cmd, "-sS")
@@ -102,7 +102,7 @@ pub layer GcalTransport.Live: GcalTransport needs { std.sys.Process, std.sys.Fs,
     }
 
     fn sign_rs256(private_key_pem: str, signing_input: str) -> Result<str, str> {
-        let base: str = temp_base_dir()
+        let base: str = temp_dir
         let stamp: str = generate_id("gcal_jwt")
         let key_path: str = std.path.join(base, "${stamp}.key")
         let in_path: str = std.path.join(base, "${stamp}.in")

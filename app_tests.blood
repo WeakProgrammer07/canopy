@@ -205,7 +205,7 @@ test "tasks vs custom lists separation, git sync, and HTTP loopback API" {
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), GcalTransport.Live, OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), GcalTransport.Live(temp_base_dir()), OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             let state_resp: http.Response = http.call(http.Method.Get, "/api/state")
             assert state_resp.status == 200u16
 
@@ -304,7 +304,7 @@ test "daily notes wikilink resolution, backlinks, and separate Obsidian Git sync
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), GcalTransport.Live, OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), GcalTransport.Live(temp_base_dir()), OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             // Invalid date rejected with 400
             let bad_resp: http.Response = http.call(http.Method.Get, "/api/notes/daily/not-a-date")
             assert bad_resp.status == 400u16
@@ -830,7 +830,7 @@ test "handwriting OCR markdown cleanup and HTTP endpoint (Ollama, OpenAI, Gemini
 
         provide {
             StateStore.Shared(s2),
-            GcalTransport.Live,
+            GcalTransport.Live(temp_base_dir()),
             MockOcrTransport,
             http.SseHub.Memory(http.SseHubConfig {}),
             TasksHttpApp,
@@ -977,7 +977,7 @@ test "snapshot cache serves repeat reads from memory and invalidates on writes a
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), GcalTransport.Live, OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), GcalTransport.Live(temp_base_dir()), OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             // First read parses the vault (miss) and fills the cache
             let r1: http.Response = http.call(http.Method.Get, "/api/state")
             assert r1.status == 200u16
@@ -1061,7 +1061,7 @@ test "background sync worker steps push dirty vaults, queue SSE reasons, and nev
         let sig2: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.share(sig)
         defer std.sync.Shared.release_mutex(move sig2)
 
-        provide { StateStore.Shared(s2), WatchSignalStore.Shared(sig2), GcalTransport.Live } {
+        provide { StateStore.Shared(s2), WatchSignalStore.Shared(sig2), GcalTransport.Live(temp_base_dir()) } {
             // With a remote configured the worker syncs (pull + push) each interval
             // and queues one reason for the ticker to broadcast.
             run_sync_worker_steps()
@@ -1147,7 +1147,7 @@ test "health endpoint reports vault, sync jobs, cache and optional vision server
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), GcalTransport.Live, MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), GcalTransport.Live(temp_base_dir()), MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             // Healthy: fast path does not probe the vision server
             let r1: http.Response = http.call(http.Method.Get, "/api/health")
             assert r1.status == 200u16
@@ -1261,7 +1261,7 @@ test "sketch attachments are served safely and orphans are pruned only on reques
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), GcalTransport.Live, MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), GcalTransport.Live(temp_base_dir()), MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             let png_b64: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
             let save_a: http.Response = http.call(http.Method.Post, "/api/notes/handwriting-save", "Content-Type: application/json\r\n", std.json.encode(HandwritingSaveRequest { image_base64: png_b64.clone(), date: "2026-12-31", page_number: 1u64 }))
             let a: HandwritingSaveResponse = std.json.decode<HandwritingSaveResponse>(save_a.body.as_bytes().to_str()?)?
