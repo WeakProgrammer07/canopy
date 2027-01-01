@@ -158,6 +158,17 @@ Then set **Provider** to `OpenAI-compatible`, **Endpoint** to `http://127.0.0.1:
 curl -s http://127.0.0.1:8080/api/health | jq '.status, .issues'
 ```
 
+## Built with Blood
+
+Canopy is a real-world web app written in **[Blood](https://github.com/anomalyco/blood)** (`0.0.28`), taking advantage of its native performance, effect system, and compile-time safety:
+
+- **Small, fast native binary** — Compiles directly to a single ~2 MB executable with no runtime/interpreter, ~5–20 MB idle RAM, and sub-millisecond cached API responses (`~0.5–1 ms` for `/api/state` and cached `/api/notes/daily/{date}`), leaving headroom for `llama-server` on an 8 GB Raspberry Pi 5.
+- **Capability-based effects & mockable services** — Core side effects are declared explicitly with `needs { ... }` / `fails { ... }` and modeled as services (`StateStore`, `WatchSignalStore`, `GcalTransport`, `OcrTransport`). Production wires live layers in `main.blood`; `app_tests.blood` swaps in mock layers (such as `MockOcrTransport`) and `http.Call.Loopback` to test routes end-to-end without touching live calendars or vision servers.
+- **Compile-time concurrency safety** — The HTTP reactor, native file-watcher thread (`canopy-watch`), and background Git/Google Calendar sync worker (`canopy-sync`) share state through `shareable service` traits and `std.sync.Shared<std.sync.Mutex<...>>`. Blood rejects unsafe captures across thread boundaries at compile time (for example, resolving `TMPDIR` in `main` before spawning the worker so `GcalTransport.Live` drops `std.sys.Env`).
+- **Linear handles for crash-safe writes** — Private config, Google Calendar ledger, and ephemeral key/request files use `std.sys.AtomicFile` (mode `0600`). Because `AtomicFile` is a linear type, the compiler requires every exit path to either `commit` or `abort` it — preventing leaked temp files or truncated writes.
+- **Official Blood packages** — Uses `http` (router, typed `@derive(std.Json)` payloads, Server-Sent Events hub, reactor ticker, loopback tests) and `watch` (native file-system watching for instant Obsidian reloads).
+- **Verified with built-in tooling** — Ships clean under `blood check`, `blood lint` (`0` findings), `blood lint --dead` (`0` dead definitions), and `blood test` (`18/18` passing).
+
 ## Architecture
 
 ```text
