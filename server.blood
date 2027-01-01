@@ -10,11 +10,23 @@ pub struct VaultCache {
     pub pomodoro: PomodoroFileData,
 }
 
+@derive(Copy)
 pub struct VaultCacheStats {
     pub hits: u64 = 0u64,
     pub misses: u64 = 0u64,
     pub cached: bool = false,
+    pub git_cached: bool = false,
 }
+
+// `git status` for both repos costs ~10 process spawns; reuse it briefly.
+pub struct GitCache {
+    pub key: str,
+    pub at_ms: u64,
+    pub vault: GitStatus,
+    pub obsidian: GitStatus,
+}
+
+pub const GIT_CACHE_TTL_MS: u64 = 15_000u64
 
 pub struct ServerState {
     pub config_path: str,
@@ -27,6 +39,7 @@ pub struct ServerState {
     pub timer: TimerState,
     pub revision: u64 = 1u64,
     pub vault_cache: Option<VaultCache> = .None,
+    pub git_cache: Option<GitCache> = .None,
     pub cache_hits: u64 = 0u64,
     pub cache_misses: u64 = 0u64,
 }
@@ -52,6 +65,8 @@ pub service StateStore {
     fn set_vault_cache(move c: VaultCache, at_revision: u64)
     fn invalidate_vault_cache()
     fn get_cache_stats() -> VaultCacheStats
+    fn get_git_cache(key: str, now_ms: u64) -> Option<GitCache>
+    fn set_git_cache(move c: GitCache)
 }
 
 pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>): StateStore {
@@ -129,7 +144,10 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
         })
     }
     fn invalidate_vault_cache() {
-        std.sync.Shared.with_mutex(state, { mut s => s.vault_cache = .None })
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.vault_cache = .None
+            s.git_cache = .None
+        })
     }
     fn get_cache_stats() -> VaultCacheStats {
         std.sync.Shared.with_mutex(state, { mut s =>
@@ -137,8 +155,20 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
                 hits: s.cache_hits,
                 misses: s.cache_misses,
                 cached: s.vault_cache is .Some(_),
+                git_cached: s.git_cache is .Some(_),
             }
         })
+    }
+    fn get_git_cache(key: str, now_ms: u64) -> Option<GitCache> {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            match s.git_cache.clone() {
+                .Some(c) => if c.key == key && now_ms >= c.at_ms && (now_ms - c.at_ms) < GIT_CACHE_TTL_MS { .Some(c) } else { .None },
+                .None => .None,
+            }
+        })
+    }
+    fn set_git_cache(move c: GitCache) {
+        std.sync.Shared.with_mutex(state, { mut s => s.git_cache = .Some(move c) })
     }
 }
 
@@ -464,8 +494,23 @@ priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, st
     let lists: Vec<CustomList> = vault.lists.clone()
     let events: Vec<CalendarEvent> = vault.events.clone()
     let pomo: PomodoroFileData = vault.pomodoro.clone()
-    let gstatus: GitStatus = inspect_git_status(cfg, sync)
-    let obs_gstatus: GitStatus = inspect_obsidian_git_status(cfg, obs_sync)
+    let now_ms: u64 = now_wall_ms()
+    let git_key: str = "${vroot}|${cfg.obsidian_repo_path}|${sync.last_sync_ms}|${obs_sync.last_sync_ms}"
+    let git: GitCache = match StateStore.get_git_cache(git_key, now_ms) {
+        .Some(c) => c,
+        .None => {
+            let fresh_git: GitCache = GitCache {
+                key: git_key.clone(),
+                at_ms: now_ms,
+                vault: inspect_git_status(cfg, sync),
+                obsidian: inspect_obsidian_git_status(cfg, obs_sync),
+            }
+            StateStore.set_git_cache(fresh_git.clone())
+            fresh_git
+        },
+    }
+    let gstatus: GitStatus = git.vault.clone()
+    let obs_gstatus: GitStatus = git.obsidian.clone()
     let gcal_st: GcalSyncStatus = make_gcal_status(cfg, StateStore.get_gcal_status())
     let timer: TimerState = compute_live_timer(StateStore.get_timer(), now_wall_ms())
     let rev: u64 = StateStore.get_revision()

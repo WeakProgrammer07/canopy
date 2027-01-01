@@ -983,6 +983,7 @@ test "snapshot cache serves repeat reads from memory and invalidates on writes a
             assert st1.misses == 1u64
             assert st1.hits == 0u64
             assert st1.cached
+            assert st1.git_cached
 
             // Second read is served from memory even though the file changed on disk
             // (no invalidation signal yet), proving disk is not re-parsed.
@@ -995,6 +996,7 @@ test "snapshot cache serves repeat reads from memory and invalidates on writes a
             // The file watcher / any mutation calls publish_vault_changed, which drops the cache
             publish_vault_changed("fs_watch")
             assert !StateStore.get_cache_stats().cached
+            assert !StateStore.get_cache_stats().git_cached
             let r3: http.Response = http.call(http.Method.Get, "/api/state")
             let snap3: WorkspaceSnapshot = std.json.decode<WorkspaceSnapshot>(r3.body.as_bytes().to_str()?)?
             assert snap3.tasks.len() == 2u64
