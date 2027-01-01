@@ -1017,3 +1017,96 @@ test "snapshot cache serves repeat reads from memory and invalidates on writes a
         }
     }
 }
+
+test "background sync worker steps push dirty vaults, queue SSE reasons, and never overlap manual syncs" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-worker-")?
+        defer { tmp.close() ?? () }
+
+        let remote_dir: str = std.path.join(tmp.path(), "remote.git")
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        std.sys.Fs.make_dir_all(remote_dir)?
+        std.sys.Fs.make_dir_all(repo_dir)?
+        assert run_git(remote_dir, ["init", "--bare", "-b", "main"], 10u64).ok
+
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            subfolder: "",
+            auto_sync_minutes: 1u64,
+            commit_message_prefix: "vault backup",
+            pull_before_push: true,
+        }
+        assert git_init_repo(cfg).ok
+        assert git_set_remote(cfg, remote_dir).ok
+        seed_vault_if_empty(cfg)?
+        assert git_sync_full(cfg, "seed").ok
+
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg.clone(),
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        let sig: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.new_mutex(WatchSignal {})
+        defer std.sync.Shared.release_mutex(move sig)
+        let sig2: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.share(sig)
+        defer std.sync.Shared.release_mutex(move sig2)
+
+        provide { StateStore.Shared(s2), WatchSignalStore.Shared(sig2), GcalTransport.Live } {
+            // With a remote configured the worker syncs (pull + push) each interval
+            // and queues one reason for the ticker to broadcast.
+            run_sync_worker_steps()
+            let first: Vec<str> = WatchSignalStore.take_reasons()
+            assert first.len() == 1u64
+            assert first[0u64] == "auto_sync"
+
+            // The interval gate skips a second run right away
+            save_all_tasks(cfg, [TaskItem { id: "t_worker", title: "Too soon" }])?
+            run_sync_worker_steps()
+            assert WatchSignalStore.take_reasons().len() == 0u64
+
+            // Once the interval has elapsed, a dirty vault is committed + pushed and queues an SSE reason
+            StateStore.set_sync(SyncRecord {})
+            save_all_tasks(cfg, [TaskItem { id: "t_worker", title: "Pushed by worker" }])?
+            run_sync_worker_steps()
+            let reasons: Vec<str> = WatchSignalStore.take_reasons()
+            assert reasons.len() == 1u64
+            assert reasons[0u64] == "auto_sync"
+            // The queue drains exactly once
+            assert WatchSignalStore.take_reasons().len() == 0u64
+            let log: GitCmdResult = run_git(remote_dir, ["log", "--oneline", "-n", "3"], 10u64)
+            assert log.ok
+            assert log.stdout.contains("vault backup")
+
+            // A running background job blocks a concurrent manual sync instead of racing it
+            assert StateStore.try_acquire_job("git")
+            assert !StateStore.try_acquire_job("git")
+            let blocked: GitActionResponse = perform_sync_and_record("manual")
+            assert !blocked.ok
+            assert blocked.message.contains("already running")
+            StateStore.release_job("git")
+            assert perform_sync_and_record("manual").ok
+
+            // Same guard for Google Calendar
+            assert StateStore.try_acquire_job("gcal")
+            let (busy_res, busy_changed): (GcalSyncResult, bool) = perform_gcal_sync_core()
+            assert !busy_res.ok
+            assert !busy_changed
+            StateStore.release_job("gcal")
+
+            // Auto-sync disabled (0 minutes) is a no-op
+            StateStore.set_sync(SyncRecord {})
+            let off: AppConfig = cfg.clone()
+            off.auto_sync_minutes = 0u64
+            StateStore.set_config(off)
+            save_all_tasks(cfg, [TaskItem { id: "t_worker", title: "Changed again" }])?
+            run_sync_worker_steps()
+            assert WatchSignalStore.take_reasons().len() == 0u64
+        }
+    }
+}

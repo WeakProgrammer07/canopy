@@ -42,9 +42,11 @@ pub struct ServerState {
     pub git_cache: Option<GitCache> = .None,
     pub cache_hits: u64 = 0u64,
     pub cache_misses: u64 = 0u64,
+    pub git_busy: bool = false,
+    pub gcal_busy: bool = false,
 }
 
-pub service StateStore {
+pub shareable service StateStore {
     fn get_config() -> AppConfig
     fn get_config_path() -> str
     fn get_web_dir() -> str
@@ -67,6 +69,8 @@ pub service StateStore {
     fn get_cache_stats() -> VaultCacheStats
     fn get_git_cache(key: str, now_ms: u64) -> Option<GitCache>
     fn set_git_cache(move c: GitCache)
+    fn try_acquire_job(kind: str) -> bool
+    fn release_job(kind: str)
 }
 
 pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>): StateStore {
@@ -169,6 +173,32 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
     }
     fn set_git_cache(move c: GitCache) {
         std.sync.Shared.with_mutex(state, { mut s => s.git_cache = .Some(move c) })
+    }
+    // Test-and-set guards so the background worker and HTTP handlers never run
+    // the same git / Google Calendar job concurrently.
+    fn try_acquire_job(kind: str) -> bool {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if kind == "gcal" {
+                if s.gcal_busy { false } else {
+                    s.gcal_busy = true
+                    true
+                }
+            } else {
+                if s.git_busy { false } else {
+                    s.git_busy = true
+                    true
+                }
+            }
+        })
+    }
+    fn release_job(kind: str) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if kind == "gcal" {
+                s.gcal_busy = false
+            } else {
+                s.git_busy = false
+            }
+        })
     }
 }
 
@@ -565,38 +595,67 @@ pub fn perform_obsidian_sync_and_record(custom_msg: str) -> GitActionResponse ne
     }
 }
 
-pub fn perform_gcal_sync_and_record() -> GcalSyncResult needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Clock, http.SseHub } {
+// Runs one two-way Google Calendar sync without touching SSE, so it is safe to
+// call from the background worker thread. Returns whether local events changed.
+pub fn perform_gcal_sync_core() -> (GcalSyncResult, bool) needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Clock } {
     let cfg: AppConfig = StateStore.get_config()
+    if !StateStore.try_acquire_job("gcal") {
+        let busy: GcalSyncResult = GcalSyncResult {
+            ok: false,
+            message: "A Google Calendar sync is already running.",
+            status: StateStore.get_gcal_status(),
+        }
+        return (busy, false)
+    }
+    defer StateStore.release_job("gcal")
     let ledger_path: str = gcal_ledger_path_for(StateStore.get_config_path())
     let cache: GcalTokenCache = StateStore.get_gcal_token()
     let (res, next_cache): (GcalSyncResult, GcalTokenCache) = run_gcal_two_way_sync(cfg, ledger_path, cache)
     StateStore.set_gcal_token(move next_cache)
     StateStore.set_gcal_status(res.status.clone())
-    if res.ok && (res.pulled_created > 0u64 || res.pulled_updated > 0u64 || res.pulled_deleted > 0u64) {
+    let changed: bool = res.ok && (res.pulled_created > 0u64 || res.pulled_updated > 0u64 || res.pulled_deleted > 0u64)
+    (res, changed)
+}
+
+pub fn perform_gcal_sync_and_record() -> GcalSyncResult needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Clock, http.SseHub } {
+    let (res, changed): (GcalSyncResult, bool) = perform_gcal_sync_core()
+    if changed {
         publish_vault_changed("gcal_sync")
     }
     res
 }
 
-pub fn maybe_gcal_auto_sync_tick() needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.SseHub } {
+// Background-worker step: returns the SSE reason to publish ("" when nothing changed).
+pub fn gcal_auto_sync_step() -> str needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let cfg: AppConfig = StateStore.get_config()
     if !cfg.gcal_enabled || cfg.gcal_auto_sync_minutes == 0u64 || !gcal_has_credentials(cfg) {
-        return
+        return ""
     }
     let st: GcalSyncStatus = StateStore.get_gcal_status()
     let now_ms: u64 = now_wall_ms()
     let interval_ms: u64 = cfg.gcal_auto_sync_minutes * 60_000u64
     if st.last_sync_ms > 0u64 && now_ms >= st.last_sync_ms && (now_ms - st.last_sync_ms) < interval_ms {
-        return
+        return ""
     }
-    let res: GcalSyncResult = perform_gcal_sync_and_record()
+    let (res, changed): (GcalSyncResult, bool) = perform_gcal_sync_core()
     if !res.ok {
         std.sys.Stdio.eprintln("[canopy gcal-sync] warning: ${res.message}")
     }
+    if changed { "gcal_sync" } else { "" }
 }
 
 pub fn perform_sync_and_record(custom_msg: str) -> GitActionResponse needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let cfg: AppConfig = StateStore.get_config()
+    if !StateStore.try_acquire_job("git") {
+        return GitActionResponse {
+            ok: false,
+            message: "A vault sync is already running in the background. Try again in a moment.",
+            stdout: "",
+            stderr: "",
+            git_status: inspect_git_status(cfg, StateStore.get_sync()),
+        }
+    }
+    defer StateStore.release_job("git")
     let res: GitCmdResult = git_sync_full(cfg, custom_msg)
     let msg: str = if res.ok {
         if res.stdout.is_empty() { "Synced successfully." } else { res.stdout.clone() }
@@ -620,20 +679,21 @@ pub fn perform_sync_and_record(custom_msg: str) -> GitActionResponse needs { Sta
     }
 }
 
-pub fn maybe_auto_sync_tick() needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
+// Background-worker step: returns the SSE reason to publish ("" when nothing changed).
+pub fn auto_sync_step() -> str needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let cfg: AppConfig = StateStore.get_config()
     if cfg.auto_sync_minutes == 0u64 {
-        return
+        return ""
     }
     let sync: SyncRecord = StateStore.get_sync()
     let now_ms: u64 = now_wall_ms()
     let interval_ms: u64 = cfg.auto_sync_minutes * 60_000u64
     if sync.last_sync_ms > 0u64 && now_ms >= sync.last_sync_ms && (now_ms - sync.last_sync_ms) < interval_ms {
-        return
+        return ""
     }
     let status: GitStatus = inspect_git_status(cfg, sync)
     if !status.is_git_repo || status.has_conflicts {
-        return
+        return ""
     }
     if status.dirty_count == 0u64 && !status.has_remote {
         let next_rec: SyncRecord = SyncRecord {
@@ -643,13 +703,14 @@ pub fn maybe_auto_sync_tick() needs { StateStore, std.sys.Fs, std.sys.Process, s
             last_sync_message: sync.last_sync_message,
         }
         StateStore.set_sync(move next_rec)
-        return
+        return ""
     }
     let res: GitActionResponse = perform_sync_and_record("")
     if res.ok {
-        publish_vault_changed("auto_sync")
+        "auto_sync"
     } else {
         std.sys.Stdio.eprintln("[canopy auto-sync] warning: ${res.message}")
+        ""
     }
 }
 

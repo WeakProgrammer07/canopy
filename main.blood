@@ -19,6 +19,7 @@ pub struct WatchSignal {
     pub target_root: str = "",
     pub extra_root: str = "",
     pub last_auto_sync_check_ms: u64 = 0u64,
+    pub pending_reasons: Vec<str> = [],
 }
 
 priv fn open_vault_watcher(path: str, extra_path: str) -> Option<watch.Watch> needs { std.sys.Fs } {
@@ -103,9 +104,11 @@ priv fn run_vault_watcher_loop(move sig_box: std.sync.Shared<std.sync.Mutex<Watc
     close_vault_watcher(move watcher_opt)
 }
 
-pub service WatchSignalStore {
+pub shareable service WatchSignalStore {
     fn poll_fs_changed(vroot: str, extra_root: str) -> bool
     fn should_run_auto_sync(now_ms: u64) -> bool
+    fn push_reason(reason: str)
+    fn take_reasons() -> Vec<str>
 }
 
 pub layer WatchSignalStore.Shared(sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>): WatchSignalStore {
@@ -136,6 +139,55 @@ pub layer WatchSignalStore.Shared(sig_box: std.sync.Shared<std.sync.Mutex<WatchS
             }
         })
     }
+
+    // The background sync worker queues SSE reasons here; the reactor ticker
+    // drains them so only the reactor thread ever publishes to the SSE hub.
+    fn push_reason(reason: str) {
+        std.sync.Shared.with_mutex(sig_box, { mut s => s.pending_reasons.push(reason.clone()) })
+    }
+
+    fn take_reasons() -> Vec<str> {
+        std.sync.Shared.with_mutex(sig_box, { mut s => std.mem.take(mut s.pending_reasons) })
+    }
+}
+
+// Runs slow git pull/push work on its own thread so a slow remote can never
+// stall HTTP requests on the reactor. (Google Calendar sync stays on the ticker:
+// its transport shells out through host capabilities that Blood does not allow
+// inside worker threads.)
+pub fn run_sync_worker_steps() needs { StateStore, WatchSignalStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let git_reason: str = auto_sync_step()
+    if !git_reason.is_empty() {
+        WatchSignalStore.push_reason(git_reason)
+    }
+}
+
+priv fn run_sync_worker_loop(sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>) needs { StateStore, WatchSignalStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let next_run_ms: u64 = now_wall_ms() + 15_000u64
+    loop {
+        let should_stop: bool = std.sync.Shared.with_mutex(sig_box, { mut s => s.stop })
+        if should_stop {
+            break
+        }
+        if now_wall_ms() >= next_run_ms {
+            run_sync_worker_steps()
+            next_run_ms = now_wall_ms() + 15_000u64
+        }
+        std.sys.Clock.sleep(std.time.millis(250i64))
+    }
+}
+
+// Thread entry point: the stateful layers are provided here (inside a helper)
+// because layer state cannot live on the spawning `provide` frame.
+priv fn run_sync_worker_thread(move args: (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>)) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let (st_box, sg_box): (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>) = move args
+    let sg_for_layer: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.share(sg_box)
+    provide { StateStore.Shared(st_box), WatchSignalStore.Shared(sg_for_layer) } {
+        run_sync_worker_loop(sg_box)
+    }
+    std.sync.Shared.release_mutex(move sg_for_layer)
+    std.sync.Shared.release_mutex(move sg_box)
+    std.sync.Shared.release_mutex(move st_box)
 }
 
 pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
@@ -147,10 +199,16 @@ pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, GcalTr
         if WatchSignalStore.poll_fs_changed(vroot, extra) {
             publish_vault_changed("fs_watch")
         }
+        let reasons: Vec<str> = WatchSignalStore.take_reasons()
+        for i in 0u64..reasons.len() {
+            publish_vault_changed(reasons[i])
+        }
         if WatchSignalStore.should_run_auto_sync(now_ms) {
             publish_sse_ping()
-            maybe_auto_sync_tick()
-            maybe_gcal_auto_sync_tick()
+            let gcal_reason: str = gcal_auto_sync_step()
+            if !gcal_reason.is_empty() {
+                publish_vault_changed(gcal_reason)
+            }
         }
         http.TickAction.Continue
     }
@@ -295,6 +353,30 @@ pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, s
             }
         }
 
+        let state_for_worker: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared_state)
+        let sig_for_worker: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.share(sig_box)
+        let worker_thread_res: Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<(std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>)>> = std.sys.Thread.spawn(
+            (move state_for_worker, move sig_for_worker),
+            std.sys.Thread.Options { name: .Some("canopy-sync") },
+            { move args => run_sync_worker_thread(move args) },
+        )
+        let worker_thread: Option<std.sys.Thread<()>> = match move worker_thread_res {
+            .Ok(t) => .Some(move t),
+            .Err(err) => {
+                let (st_box, sg_box): (std.sync.Shared<std.sync.Mutex<ServerState>>, std.sync.Shared<std.sync.Mutex<WatchSignal>>) = move err.arg
+                std.sync.Shared.release_mutex(move st_box)
+                std.sync.Shared.release_mutex(move sg_box)
+                .None
+            },
+        }
+        defer {
+            std.sync.Shared.with_mutex(sig_box, { mut s => s.stop = true })
+            match move worker_thread {
+                .Some(t) => std.sys.Thread.join(move t),
+                .None => (),
+            }
+        }
+
         let bind_addr: u32 = if lan_mode { http.ANY_ADDR } else { http.LOOPBACK }
         let bind_label: str = if lan_mode { "0.0.0.0" } else { "127.0.0.1" }
         std.sys.Stdio.eprintln("Canopy server listening at http://$bind_label:$port")
@@ -303,7 +385,7 @@ pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, s
             std.sys.Stdio.eprintln("  Subfolder  : ${cfg.subfolder}")
         }
         std.sys.Stdio.eprintln("  Web assets : $web_dir")
-        std.sys.Stdio.eprintln("  Live sync  : SSE (/api/events/stream) + vault watcher")
+        std.sys.Stdio.eprintln("  Live sync  : SSE (/api/events/stream) + vault watcher + background sync worker")
 
         let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term])?
         defer { std.sys.Signals.close(move signals) ?? () }
