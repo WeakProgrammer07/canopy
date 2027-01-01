@@ -608,10 +608,43 @@ pub fn make_gcal_status(cfg: AppConfig, prev: GcalSyncStatus) -> GcalSyncStatus 
         last_sync_message: prev.last_sync_message.clone(),
         pushed_created: prev.pushed_created,
         pushed_updated: prev.pushed_updated,
+        pushed_deleted: prev.pushed_deleted,
         pulled_created: prev.pulled_created,
         pulled_updated: prev.pulled_updated,
+        pulled_deleted: prev.pulled_deleted,
         conflicts: prev.conflicts,
     }
+}
+
+pub fn delete_mapped_gcal_event(cfg: AppConfig, ledger_path: str, canopy_id: str, token_cache: GcalTokenCache) -> GcalTokenCache needs { GcalTransport, std.sys.Fs, std.sys.Clock } {
+    if !cfg.gcal_enabled || !gcal_has_credentials(cfg) || canopy_id.starts_with("evt_gcal_ro_") {
+        return token_cache.clone()
+    }
+    let cal_id: str = if cfg.gcal_calendar_id.trim().is_empty() { "primary" } else { cfg.gcal_calendar_id.trim() }
+    let ledger: GcalSyncLedger = load_gcal_ledger(ledger_path, cal_id)
+    let matched: Option<u64> = find_ledger_by_canopy(ledger.entries, canopy_id)
+    let .Some(li) = matched else {
+        return token_cache.clone()
+    }
+    let target_gcal_id: str = ledger.entries[li].gcal_id.clone()
+    let tok_res: Result<(str, GcalTokenCache), str> = acquire_gcal_access_token(cfg, token_cache)
+    let (access_token, next_cache): (str, GcalTokenCache) = match tok_res {
+        .Ok(pair) => pair,
+        .Err(_) => return token_cache.clone(),
+    }
+    let del_url: str = "https://www.googleapis.com/calendar/v3/calendars/${url_encode_component(cal_id)}/events/${url_encode_component(target_gcal_id)}?sendUpdates=none"
+    let resp: HttpApiResponse = GcalTransport.request("DELETE", del_url, "Bearer ${access_token}", "", "")
+    if (resp.status >= 200u16 && resp.status < 300u16) || resp.status == 404u16 || resp.status == 410u16 {
+        let kept: Vec<GcalLedgerEntry> = []
+        for i in 0u64..ledger.entries.len() {
+            if i != li {
+                kept.push(ledger.entries[i].clone())
+            }
+        }
+        ledger.entries = move kept
+        let _saved: Result<(), std.sys.IoError> = try save_gcal_ledger(ledger_path, ledger)
+    }
+    next_cache
 }
 
 pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: GcalTokenCache) -> (GcalSyncResult, GcalTokenCache) needs { GcalTransport, std.sys.Fs, std.sys.Clock } {
@@ -643,8 +676,10 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
 
     let auth_header: str = "Bearer ${access_token}"
     let today: str = today_iso_date()
-    let time_min: str = "${iso_date_add_days(today, -30i64)}T00:00:00Z"
-    let time_max: str = "${iso_date_add_days(today, 365i64)}T23:59:59Z"
+    let window_start: str = iso_date_add_days(today, -30i64)
+    let window_end: str = iso_date_add_days(today, 365i64)
+    let time_min: str = "${window_start}T00:00:00Z"
+    let time_max: str = "${window_end}T23:59:59Z"
     let cal_enc: str = url_encode_component(cal_id)
     let list_url: str = "https://www.googleapis.com/calendar/v3/calendars/${cal_enc}/events?singleEvents=true&maxResults=250&timeMin=${url_encode_component(time_min)}&timeMax=${url_encode_component(time_max)}"
 
@@ -716,10 +751,13 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
 
     let pushed_created: u64 = 0u64
     let pushed_updated: u64 = 0u64
+    let pushed_deleted: u64 = 0u64
     let pulled_created: u64 = 0u64
     let pulled_updated: u64 = 0u64
+    let pulled_deleted: u64 = 0u64
     let skipped: u64 = 0u64
     let conflicts: u64 = 0u64
+    let removed_gcal_ids: Vec<str> = []
 
     // Pass 1: Canopy -> Google Calendar
     for i in 0u64..canopy_events.len() {
@@ -761,8 +799,25 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
                         }
                     },
                     .None => {
-                        // Mapped Google event no longer in window or deleted remotely; do not auto-delete Canopy event
-                        skipped += 1u64
+                        // Mapped Google event disappeared inside our sync window -> delete local copy if unchanged locally
+                        let in_window: bool = !ev.date.is_empty() && ev.date >= window_start && ev.date <= window_end
+                        if in_window && cur_canopy_fp == entry.canopy_fp {
+                            let deleted_ok: bool = try {
+                                delete_event(cfg, ev.id)?
+                                true
+                            } catch {
+                                std.NotFound { .. } => true,
+                                std.sys.IoError { .. } => false,
+                            }
+                            if deleted_ok {
+                                removed_gcal_ids.push(entry.gcal_id.clone())
+                                pulled_deleted += 1u64
+                            } else {
+                                skipped += 1u64
+                            }
+                        } else {
+                            skipped += 1u64
+                        }
                     },
                 }
             },
@@ -849,8 +904,21 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
                         }
                     },
                     .None => {
-                        // Mapped Canopy event was removed locally; do not auto-delete Google Calendar event
-                        skipped += 1u64
+                        // Mapped Canopy event was removed locally -> delete from Google Calendar if unchanged remotely
+                        let incoming_check: CalendarEvent = gcal_event_to_canopy(g, entry.canopy_id, "#5f7282", "main")
+                        let cur_gcal_fp: str = event_sync_fingerprint(incoming_check)
+                        if cur_gcal_fp == entry.gcal_fp {
+                            let del_url: str = "https://www.googleapis.com/calendar/v3/calendars/${cal_enc}/events/${url_encode_component(g.id)}?sendUpdates=none"
+                            let del_resp: HttpApiResponse = GcalTransport.request("DELETE", del_url, auth_header, "", "")
+                            if (del_resp.status >= 200u16 && del_resp.status < 300u16) || del_resp.status == 404u16 || del_resp.status == 410u16 {
+                                removed_gcal_ids.push(g.id.clone())
+                                pushed_deleted += 1u64
+                            } else {
+                                skipped += 1u64
+                            }
+                        } else {
+                            conflicts += 1u64
+                        }
                     },
                 }
             },
@@ -927,11 +995,35 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
         }
     }
 
+    // Remove deleted entries from ledger
+    if removed_gcal_ids.len() > 0u64 {
+        let kept_entries: Vec<GcalLedgerEntry> = []
+        for i in 0u64..ledger.entries.len() {
+            let gid: str = ledger.entries[i].gcal_id.clone()
+            let was_removed: bool = for r in 0u64..removed_gcal_ids.len() {
+                if removed_gcal_ids[r] == gid {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !was_removed {
+                kept_entries.push(ledger.entries[i].clone())
+            }
+        }
+        ledger.entries = move kept_entries
+    }
+
     ledger.calendar_id = cal_id.clone()
     ledger.last_sync_at = stamp.clone()
     let _saved_ledger: Result<(), std.sys.IoError> = try save_gcal_ledger(ledger_path, ledger)
 
-    let summary_msg: str = "Synced Google Calendar (+${pushed_created}/~${pushed_updated} pushed, +${pulled_created}/~${pulled_updated} pulled${if conflicts > 0u64 { ", ${conflicts} conflict(s)" } else { "" }})"
+    let del_part: str = if pushed_deleted > 0u64 || pulled_deleted > 0u64 {
+        ", -${pushed_deleted}/-${pulled_deleted} deleted"
+    } else {
+        ""
+    }
+    let summary_msg: str = "Synced Google Calendar (+${pushed_created}/~${pushed_updated} pushed, +${pulled_created}/~${pulled_updated} pulled${del_part}${if conflicts > 0u64 { ", ${conflicts} conflict(s)" } else { "" }})"
     let status: GcalSyncStatus = GcalSyncStatus {
         enabled: cfg.gcal_enabled,
         auth_mode: if cfg.gcal_auth_mode == "oauth2" { "oauth2" } else { "service_account" },
@@ -947,8 +1039,10 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
         last_sync_message: summary_msg.clone(),
         pushed_created: pushed_created,
         pushed_updated: pushed_updated,
+        pushed_deleted: pushed_deleted,
         pulled_created: pulled_created,
         pulled_updated: pulled_updated,
+        pulled_deleted: pulled_deleted,
         conflicts: conflicts,
     }
     let result: GcalSyncResult = GcalSyncResult {
@@ -956,8 +1050,10 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
         message: summary_msg,
         pushed_created: pushed_created,
         pushed_updated: pushed_updated,
+        pushed_deleted: pushed_deleted,
         pulled_created: pulled_created,
         pulled_updated: pulled_updated,
+        pulled_deleted: pulled_deleted,
         skipped: skipped,
         conflicts: conflicts,
         status: status,

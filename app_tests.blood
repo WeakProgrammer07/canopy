@@ -436,6 +436,7 @@ priv struct MockGcalServer {
     pub token_calls: u64 = 0u64,
     pub post_calls: u64 = 0u64,
     pub patch_calls: u64 = 0u64,
+    pub delete_calls: u64 = 0u64,
 }
 
 @derive(std.Json)
@@ -521,6 +522,27 @@ priv layer MockGcalTransport(box: std.sync.Shared<std.sync.Mutex<MockGcalServer>
                 out_ev
             })
             return HttpApiResponse { status: 200u16, body: std.json.encode(patched), error: "" }
+        }
+        if method == "DELETE" && url.contains("/events/") {
+            let after_ev: str = match try url.find("/events/") {
+                .Ok(idx) => safe_slice(url, idx + 8u64, url.len()),
+                .Err(_) => "",
+            }
+            let target_id: str = match try after_ev.find("?") {
+                .Ok(qidx) => safe_slice(after_ev, 0u64, qidx),
+                .Err(_) => after_ev,
+            }
+            std.sync.Shared.with_mutex(box, { mut m =>
+                m.delete_calls += 1u64
+                let kept: Vec<GcalApiEvent> = []
+                for i in 0u64..m.events.len() {
+                    if m.events[i].id != target_id {
+                        kept.push(m.events[i].clone())
+                    }
+                }
+                m.events = move kept
+            })
+            return HttpApiResponse { status: 204u16, body: "", error: "" }
         }
         HttpApiResponse { status: 404u16, body: "not found", error: "" }
     }
@@ -702,6 +724,28 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
             let res4: GcalSyncResult = std.json.decode<GcalSyncResult>(r4.body.as_bytes().to_str()?)?
             assert res4.conflicts == 1u64
             assert find_event_by_id_test(cfg, local_ev.id)?.title == "Local Conflict Title"
+
+            // Sync 5: deleting a mapped Canopy event via DELETE /api/events/{id} immediately removes it from Google Calendar
+            let del_resp: http.Response = http.call(http.Method.Delete, "/api/events/${local_ev.id}")
+            assert del_resp.status == 200u16
+            let del_calls: u64 = std.sync.Shared.with_mutex(mock_box, { mut m => m.delete_calls })
+            assert del_calls == 1u64
+            let remote_after_del: u64 = std.sync.Shared.with_mutex(mock_box, { mut m => m.events.len() })
+            assert remote_after_del == 1u64
+
+            // Sync 6: deleting an event remotely in Google Calendar removes it from Canopy on next sync
+            std.sync.Shared.with_mutex(mock_box, { mut m =>
+                m.events = []
+            })
+            let r6: http.Response = http.call(http.Method.Post, "/api/gcal/sync")
+            assert r6.status == 200u16
+            let res6: GcalSyncResult = std.json.decode<GcalSyncResult>(r6.body.as_bytes().to_str()?)?
+            assert res6.pulled_deleted == 1u64
+            let still_exists: bool = match try find_event_by_id_test(cfg, "evt_gcal_gcal_remote_1") {
+                .Ok(_) => true,
+                .Err(_) => false,
+            }
+            assert !still_exists
         }
     }
 }

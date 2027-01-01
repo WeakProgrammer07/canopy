@@ -238,8 +238,10 @@ pub struct GcalSyncStatus {
     pub last_sync_message: str = "Not configured",
     pub pushed_created: u64 = 0u64,
     pub pushed_updated: u64 = 0u64,
+    pub pushed_deleted: u64 = 0u64,
     pub pulled_created: u64 = 0u64,
     pub pulled_updated: u64 = 0u64,
+    pub pulled_deleted: u64 = 0u64,
     pub conflicts: u64 = 0u64,
 }
 
@@ -249,8 +251,10 @@ pub struct GcalSyncResult {
     pub message: str = "",
     pub pushed_created: u64 = 0u64,
     pub pushed_updated: u64 = 0u64,
+    pub pushed_deleted: u64 = 0u64,
     pub pulled_created: u64 = 0u64,
     pub pulled_updated: u64 = 0u64,
+    pub pulled_deleted: u64 = 0u64,
     pub skipped: u64 = 0u64,
     pub conflicts: u64 = 0u64,
     pub status: GcalSyncStatus = GcalSyncStatus {},

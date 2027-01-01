@@ -452,7 +452,7 @@ pub fn perform_gcal_sync_and_record() -> GcalSyncResult needs { StateStore, Gcal
     let (res, next_cache): (GcalSyncResult, GcalTokenCache) = run_gcal_two_way_sync(cfg, ledger_path, cache)
     StateStore.set_gcal_token(move next_cache)
     StateStore.set_gcal_status(res.status.clone())
-    if res.ok && (res.pulled_created > 0u64 || res.pulled_updated > 0u64) {
+    if res.ok && (res.pulled_created > 0u64 || res.pulled_updated > 0u64 || res.pulled_deleted > 0u64) {
         publish_vault_changed("gcal_sync")
     }
     res
@@ -872,6 +872,9 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             let eid: str = req.param(0u64) ?? ""
             try {
                 delete_event(cfg, eid)?
+                let ledger_path: str = gcal_ledger_path_for(StateStore.get_config_path())
+                let next_tok: GcalTokenCache = delete_mapped_gcal_event(cfg, ledger_path, eid, StateStore.get_gcal_token())
+                StateStore.set_gcal_token(move next_tok)
                 publish_vault_changed("event_deleted")
                 http.Response.json(200u16, OkResponse { ok: true, id: eid })
             } catch {
