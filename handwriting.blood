@@ -435,3 +435,91 @@ pub fn convert_handwriting_to_markdown(cfg: AppConfig, req: HandwritingConvertRe
         error: "",
     }
 }
+
+pub fn save_handwriting_sketch(cfg: AppConfig, req: HandwritingSaveRequest) -> HandwritingSaveResponse needs { std.sys.Fs, std.sys.Clock } {
+    let raw_b64: str = strip_data_url_prefix(req.image_base64)
+    if raw_b64.is_empty() {
+        return HandwritingSaveResponse {
+            ok: false,
+            error: "No sketch image provided.",
+        }
+    }
+
+    let decoded: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(raw_b64).view_of(), std.enc.Base64.Standard) catch {
+        std.Malformed { .. } => return HandwritingSaveResponse {
+            ok: false,
+            error: "Invalid base64 image data.",
+        },
+    }
+
+    if decoded.len() < 8u64 {
+        return HandwritingSaveResponse {
+            ok: false,
+            error: "Sketch image is too small to be a valid PNG.",
+        }
+    }
+    if decoded.len() > 10_485_760u64 {
+        return HandwritingSaveResponse {
+            ok: false,
+            error: "Sketch image exceeds the 10 MB limit.",
+        }
+    }
+    // Validate PNG magic header: 0x89 0x50 0x4E 0x47
+    if decoded[0u64] != 137u8 || decoded[1u64] != 80u8 || decoded[2u64] != 78u8 || decoded[3u64] != 71u8 {
+        return HandwritingSaveResponse {
+            ok: false,
+            error: "Sketch must be a valid PNG image.",
+        }
+    }
+
+    let date_part: str = if is_valid_iso_date(req.date) {
+        req.date.trim()
+    } else {
+        "note"
+    }
+    let page_num: u64 = if req.page_number == 0u64 { 1u64 } else { req.page_number }
+    let label_slug: str = slugify(req.label.trim())
+    let stamp: str = generate_id("s")
+    let short_stamp: str = if stamp.len() > 10u64 {
+        safe_slice(stamp, stamp.len() - 6u64, stamp.len())
+    } else {
+        stamp
+    }
+    let filename: str = if !label_slug.is_empty() && label_slug != "item" {
+        "sketch-${date_part}-p${page_num}-${label_slug}-${short_stamp}.png"
+    } else {
+        "sketch-${date_part}-p${page_num}-${short_stamp}.png"
+    }
+
+    let folder: str = daily_notes_folder_clean(cfg)
+    let attach_dir: str = std.path.join(daily_notes_dir(cfg), "attachments")
+    let mk: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(attach_dir)
+    if mk is .Err(e) {
+        return HandwritingSaveResponse {
+            ok: false,
+            error: "Could not create attachments folder: ${std.sys.IoKind.message(e.kind)}",
+        }
+    }
+
+    let full_path: str = std.path.join(attach_dir, filename)
+    let w: Result<(), std.sys.IoError> = try std.sys.Fs.write(full_path, decoded)
+    if w is .Err(e) {
+        return HandwritingSaveResponse {
+            ok: false,
+            error: "Could not write sketch PNG: ${std.sys.IoKind.message(e.kind)}",
+        }
+    }
+
+    let rel_path: str = if folder.is_empty() {
+        "attachments/${filename}"
+    } else {
+        "${folder}/attachments/${filename}"
+    }
+    HandwritingSaveResponse {
+        ok: true,
+        filename: filename.clone(),
+        rel_path: rel_path,
+        wikilink: "![[${filename}]]",
+        error: "",
+    }
+}

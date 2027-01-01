@@ -872,6 +872,30 @@ test "handwriting OCR markdown cleanup and HTTP endpoint (Ollama, OpenAI, Gemini
             )
             assert gem_res.ok
             assert gem_res.markdown == "# Quick Note\n- Buy coffee"
+
+            // Save sketch PNG validates magic bytes and writes to attachments folder
+            let bad_save: http.Response = http.call(
+                http.Method.Post,
+                "/api/notes/handwriting-save",
+                "Content-Type: application/json\r\n",
+                std.json.encode(HandwritingSaveRequest { image_base64: "aGVsbG8gd29ybGQ=", date: "2026-12-31" }),
+            )
+            assert bad_save.status == 400u16
+
+            let png_b64: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            let ok_save: http.Response = http.call(
+                http.Method.Post,
+                "/api/notes/handwriting-save",
+                "Content-Type: application/json\r\n",
+                std.json.encode(HandwritingSaveRequest { image_base64: png_b64, date: "2026-12-31", page_number: 2u64 }),
+            )
+            assert ok_save.status == 200u16
+            let parsed_save: HandwritingSaveResponse = std.json.decode<HandwritingSaveResponse>(ok_save.body.as_bytes().to_str()?)?
+            assert parsed_save.ok
+            assert parsed_save.filename.starts_with("sketch-2026-12-31-p2-")
+            assert parsed_save.filename.ends_with(".png")
+            assert parsed_save.rel_path.ends_with("/attachments/${parsed_save.filename}")
+            assert parsed_save.wikilink == "![[${parsed_save.filename}]]"
         }
     }
 }

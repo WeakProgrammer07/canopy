@@ -147,6 +147,9 @@ const state = {
   notesIndex: null,
   noteDirty: false,
   noteSaveTimer: null,
+  weeklyLayout: (() => {
+    try { return localStorage.getItem('canopy-weekly-layout') === 'timeline' ? 'timeline' : 'columns'; } catch (_) { return 'columns'; }
+  })(),
   hw: {
     tool: 'pen',
     size: 3.2,
@@ -155,6 +158,8 @@ const state = {
     autoPalmDetected: false,
     height: 820,
     strokes: [],
+    pages: [{ strokes: [], height: 820 }],
+    pageIndex: 0,
     activeStroke: null,
     activePointerId: null,
     activePointerType: null,
@@ -162,6 +167,8 @@ const state = {
     activeTouchIds: new Set(),
     lastPenTime: 0,
     converting: false,
+    convertLabel: '',
+    savingSketch: false,
   },
 
   pomo: {
@@ -979,11 +986,255 @@ function renderCalendar() {
   board.appendChild(grid);
 }
 
+function parseHmToMinutes(hm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((hm || '').trim());
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+function formatHourLabel(hour) {
+  if (hour === 0) return '12 AM';
+  if (hour < 12) return `${hour} AM`;
+  if (hour === 12) return '12 PM';
+  return `${hour - 12} PM`;
+}
+
+function formatHourHm(hour) {
+  return `${String(hour).padStart(2, '0')}:00`;
+}
+
+function layoutOverlappingBlocks(items) {
+  const sorted = [...items].sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+  const clusters = [];
+  for (const item of sorted) {
+    let placed = false;
+    for (const cluster of clusters) {
+      if (item.startMin < cluster.endMin) {
+        cluster.items.push(item);
+        cluster.endMin = Math.max(cluster.endMin, item.endMin);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      clusters.push({ endMin: item.endMin, items: [item] });
+    }
+  }
+  const out = [];
+  for (const cluster of clusters) {
+    const colEnds = [];
+    for (const item of cluster.items) {
+      let col = colEnds.findIndex((end) => end <= item.startMin);
+      if (col === -1) {
+        col = colEnds.length;
+        colEnds.push(item.endMin);
+      } else {
+        colEnds[col] = item.endMin;
+      }
+      item._col = col;
+    }
+    const cols = Math.max(1, colEnds.length);
+    for (const item of cluster.items) {
+      item._cols = cols;
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function renderWeeklyTimeline(board, weekStart, today) {
+  const START_HOUR = 6;
+  const END_HOUR = 22;
+  const HOUR_PX = 48;
+  const MIN_START = START_HOUR * 60;
+  const MIN_END = END_HOUR * 60;
+
+  const scroller = document.createElement('div');
+  scroller.className = 'week-timeline-scroll';
+  const wrap = document.createElement('div');
+  wrap.className = 'week-timeline-wrap';
+
+  // Header row
+  const head = document.createElement('div');
+  head.className = 'week-timeline-head';
+  const gHead = document.createElement('div');
+  gHead.className = 'week-timeline-gutter-head';
+  head.appendChild(gHead);
+
+  const dayData = [];
+  for (let i = 0; i < 7; i++) {
+    const iso = addDaysIso(weekStart, i);
+    const d = parsePlainDate(iso);
+    const items = getItemsForDate(iso, { includeWeekly: true });
+    dayData.push({ iso, d, idx: i, ...items });
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `week-timeline-day-head${iso === today ? ' is-today' : ''}${iso === state.selectedDate ? ' is-selected' : ''}`;
+    btn.innerHTML = `<div class="week-day">${WEEKDAY_SHORT[i]}</div><div class="week-num">${d.day}</div>`;
+    btn.addEventListener('click', () => {
+      state.selectedDate = iso;
+      renderWeekly();
+      renderDayPane('weekly');
+    });
+    head.appendChild(btn);
+  }
+  wrap.appendChild(head);
+
+  // All-day / untimed strip
+  const allday = document.createElement('div');
+  allday.className = 'week-timeline-allday';
+  const adLabel = document.createElement('div');
+  adLabel.className = 'week-timeline-allday-label';
+  adLabel.textContent = 'All day';
+  allday.appendChild(adLabel);
+
+  const timedByDay = [];
+  for (const day of dayData) {
+    const cell = document.createElement('div');
+    cell.className = `week-timeline-allday-cell${day.iso === state.selectedDate ? ' is-selected' : ''}`;
+    const timed = [];
+
+    for (const ev of day.events) {
+      const startMin = !ev.all_day ? parseHmToMinutes(ev.start_time) : null;
+      if (startMin === null) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'cal-entry';
+        chip.innerHTML = `<span class="cal-dot" style="background:${escapeHtml(ev.color || '#5c7461')}"></span><span class="cal-entry-text">${escapeHtml(ev.title)}</span>`;
+        chip.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.selectedDate = day.iso;
+          renderDayPane('weekly');
+          openEventDialog(ev);
+        });
+        cell.appendChild(chip);
+      } else {
+        const rawEnd = parseHmToMinutes(ev.end_time);
+        const endMin = rawEnd !== null && rawEnd > startMin ? rawEnd : startMin + 60;
+        timed.push({ kind: 'event', data: ev, startMin, endMin });
+      }
+    }
+
+    for (const t of day.tasks) {
+      const startMin = parseHmToMinutes(t.due_time);
+      if (startMin === null) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = `cal-entry${t.done ? ' is-done' : ''}`;
+        chip.innerHTML = `<span class="cal-box"></span><span class="cal-entry-text">${escapeHtml(t.title)}</span>`;
+        chip.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.selectedDate = day.iso;
+          renderDayPane('weekly');
+          openTaskDialog(t);
+        });
+        cell.appendChild(chip);
+      } else {
+        timed.push({ kind: 'task', data: t, startMin, endMin: startMin + 30 });
+      }
+    }
+
+    timedByDay.push(timed);
+    allday.appendChild(cell);
+  }
+  wrap.appendChild(allday);
+
+  // Hourly grid body
+  const body = document.createElement('div');
+  body.className = 'week-timeline-body';
+
+  const gutter = document.createElement('div');
+  gutter.className = 'week-time-gutter';
+  for (let h = START_HOUR; h < END_HOUR; h++) {
+    const lbl = document.createElement('div');
+    lbl.className = 'week-time-slot-label';
+    lbl.textContent = formatHourLabel(h);
+    gutter.appendChild(lbl);
+  }
+  body.appendChild(gutter);
+
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  for (let i = 0; i < 7; i++) {
+    const day = dayData[i];
+    const col = document.createElement('div');
+    col.className = `week-timeline-col${day.iso === state.selectedDate ? ' is-selected' : ''}`;
+
+    for (let h = START_HOUR; h < END_HOUR; h++) {
+      const slot = document.createElement('button');
+      slot.type = 'button';
+      slot.className = 'week-hour-slot';
+      slot.setAttribute('aria-label', `Add weekly event on ${WEEKDAY_LONG[i]} ${day.d.day} at ${formatHourLabel(h)}`);
+      slot.addEventListener('click', () => {
+        state.selectedDate = day.iso;
+        renderDayPane('weekly');
+        openEventDialog(null, day.iso, 'weekly');
+        document.getElementById('event-start-time').value = formatHourHm(h);
+        document.getElementById('event-end-time').value = formatHourHm(Math.min(23, h + 1));
+      });
+      col.appendChild(slot);
+    }
+
+    const laidOut = layoutOverlappingBlocks(timedByDay[i]);
+    for (const item of laidOut) {
+      const clampedStart = Math.max(MIN_START, Math.min(MIN_END - 20, item.startMin));
+      const clampedEnd = Math.max(clampedStart + 25, Math.min(MIN_END, item.endMin));
+      const top = ((clampedStart - MIN_START) / 60) * HOUR_PX;
+      const height = Math.max(22, ((clampedEnd - clampedStart) / 60) * HOUR_PX - 2);
+      const widthPct = 100 / item._cols;
+      const leftPct = item._col * widthPct;
+
+      const block = document.createElement('button');
+      block.type = 'button';
+      block.className = `wt-event${item.kind === 'task' ? ' is-task' : ''}${item.kind === 'task' && item.data.done ? ' is-done' : ''}`;
+      block.style.top = `${top}px`;
+      block.style.height = `${height}px`;
+      block.style.left = `calc(${leftPct}% + 2px)`;
+      block.style.width = `calc(${widthPct}% - 4px)`;
+      if (item.kind === 'event') {
+        block.style.setProperty('--ev-color', item.data.color || '#5c7461');
+      }
+      const timeLabel = item.kind === 'event' ? (item.data.start_time || '') : (item.data.due_time || '');
+      block.innerHTML = `<span class="wt-event-time">${escapeHtml(timeLabel)}</span><span class="wt-event-title">${escapeHtml(item.data.title)}</span>`;
+      block.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.selectedDate = day.iso;
+        renderDayPane('weekly');
+        if (item.kind === 'event') openEventDialog(item.data);
+        else openTaskDialog(item.data);
+      });
+      col.appendChild(block);
+    }
+
+    if (day.iso === today && nowMin >= MIN_START && nowMin <= MIN_END) {
+      const line = document.createElement('div');
+      line.className = 'week-now-line';
+      line.style.top = `${((nowMin - MIN_START) / 60) * HOUR_PX}px`;
+      col.appendChild(line);
+    }
+
+    body.appendChild(col);
+  }
+
+  wrap.appendChild(body);
+  scroller.appendChild(wrap);
+  board.appendChild(scroller);
+}
+
 function renderWeekly() {
   const board = document.getElementById('weekly-board');
   const label = document.getElementById('weekly-period-label');
   const today = todayPlainIso();
   const cursorIso = state.weeklyCursor || today;
+
+  for (const btn of document.querySelectorAll('[data-weekly-layout]')) {
+    btn.classList.toggle('is-active', btn.dataset.weeklyLayout === state.weeklyLayout);
+  }
 
   board.innerHTML = '';
 
@@ -991,6 +1242,11 @@ function renderWeekly() {
   const weekStart = addDaysIso(cursorIso, -startOffset);
   const weekEnd = addDaysIso(weekStart, 6);
   label.textContent = `${formatShortDate(weekStart)} - ${formatShortDate(weekEnd)}`;
+
+  if (state.weeklyLayout === 'timeline') {
+    renderWeeklyTimeline(board, weekStart, today);
+    return;
+  }
 
   const grid = document.createElement('div');
   grid.className = 'week-grid';
@@ -2232,7 +2488,7 @@ function setNoteTab(tab) {
 }
 
 function appendInlineMarkdown(parent, text, linkMap) {
-  const tokenRe = /(\[\[[^\]\n]+\]\]|\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
+  const tokenRe = /(!\[\[[^\]\n]+\]\]|\[\[[^\]\n]+\]\]|\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
   let last = 0;
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
@@ -2240,7 +2496,13 @@ function appendInlineMarkdown(parent, text, linkMap) {
       parent.appendChild(document.createTextNode(text.slice(last, m.index)));
     }
     const tok = m[0];
-    if (tok.startsWith('[[')) {
+    if (tok.startsWith('![[')) {
+      const inner = tok.slice(3, -2).trim();
+      const chip = document.createElement('span');
+      chip.className = 'embed-chip';
+      chip.textContent = `Embedded: ${inner}`;
+      parent.appendChild(chip);
+    } else if (tok.startsWith('[[')) {
       const inner = tok.slice(2, -2).trim();
       const [rawTarget, rawAlias] = inner.split('|');
       const fileTarget = (rawTarget || '').split('#')[0].trim();
@@ -2454,9 +2716,15 @@ function renderNotesView() {
   }
   const hwBtn = document.getElementById('btn-hw-convert');
   if (hwBtn) {
-    hwBtn.disabled = state.hw.converting;
-    hwBtn.textContent = state.hw.converting ? 'Converting...' : 'Convert to Markdown';
+    hwBtn.disabled = state.hw.converting || state.hw.savingSketch;
+    hwBtn.textContent = state.hw.converting ? (state.hw.convertLabel || 'Converting...') : 'Convert to Markdown';
   }
+  const hwSaveBtn = document.getElementById('btn-hw-save-sketch');
+  if (hwSaveBtn) {
+    hwSaveBtn.disabled = state.hw.converting || state.hw.savingSketch;
+    hwSaveBtn.textContent = state.hw.savingSketch ? 'Saving...' : 'Save sketch';
+  }
+  renderHwPagesBar();
 
   if (state.noteTab === 'preview') {
     renderNotePreviewInto(
@@ -2712,9 +2980,84 @@ function resizeAndRedrawHandwriteCanvas() {
   }
 }
 
-function exportHandwritePngDataUrl() {
+function currentHwPage() {
+  if (!Array.isArray(state.hw.pages) || state.hw.pages.length === 0) {
+    state.hw.pages = [{ strokes: [], height: 820 }];
+    state.hw.pageIndex = 0;
+  }
+  const idx = Math.max(0, Math.min(state.hw.pages.length - 1, state.hw.pageIndex));
+  state.hw.pageIndex = idx;
+  return state.hw.pages[idx];
+}
+
+function syncHwFromActivePage() {
+  const page = currentHwPage();
+  state.hw.strokes = page.strokes;
+  state.hw.height = page.height;
+}
+
+function renderHwPagesBar() {
+  const host = document.getElementById('hw-pages-tabs');
+  const removeBtn = document.getElementById('btn-hw-remove-page');
+  if (!host) return;
+  host.innerHTML = '';
+  const pages = state.hw.pages || [];
+  pages.forEach((p, idx) => {
+    const hasInk = p.strokes.some((s) => s.tool === 'pen' && s.points.length > 0);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.role = 'tab';
+    btn.className = `hw-page-tab${idx === state.hw.pageIndex ? ' is-active' : ''}`;
+    btn.setAttribute('aria-selected', idx === state.hw.pageIndex ? 'true' : 'false');
+    btn.innerHTML = `${hasInk ? '<span class="hw-page-dot" aria-hidden="true"></span>' : ''}<span>Page ${idx + 1}</span>`;
+    btn.addEventListener('click', () => switchHwPage(idx));
+    host.appendChild(btn);
+  });
+  if (removeBtn) {
+    removeBtn.hidden = pages.length <= 1;
+  }
+}
+
+function switchHwPage(idx) {
+  const page = currentHwPage();
+  page.strokes = state.hw.strokes;
+  page.height = state.hw.height;
+  state.hw.pageIndex = Math.max(0, Math.min(state.hw.pages.length - 1, idx));
+  state.hw.activeStroke = null;
+  state.hw.activePointerId = null;
+  state.hw.activePointerType = null;
+  syncHwFromActivePage();
+  renderHwPagesBar();
+  resizeAndRedrawHandwriteCanvas();
+}
+
+function addHwPage() {
+  const page = currentHwPage();
+  page.strokes = state.hw.strokes;
+  page.height = state.hw.height;
+  state.hw.pages.push({ strokes: [], height: 820 });
+  state.hw.pageIndex = state.hw.pages.length - 1;
+  state.hw.activeStroke = null;
+  syncHwFromActivePage();
+  renderHwPagesBar();
+  resizeAndRedrawHandwriteCanvas();
+}
+
+function removeCurrentHwPage() {
+  if (state.hw.pages.length <= 1) return;
+  state.hw.pages.splice(state.hw.pageIndex, 1);
+  state.hw.pageIndex = Math.max(0, Math.min(state.hw.pages.length - 1, state.hw.pageIndex));
+  state.hw.activeStroke = null;
+  syncHwFromActivePage();
+  renderHwPagesBar();
+  resizeAndRedrawHandwriteCanvas();
+}
+
+function exportHandwritePngDataUrl(targetPage = null) {
   const canvas = document.getElementById('handwrite-canvas');
-  const penStrokes = state.hw.strokes.filter((s) => s.tool === 'pen' && s.points.length > 0);
+  const strokes = targetPage ? targetPage.strokes : state.hw.strokes;
+  const pageHeight = targetPage ? targetPage.height : state.hw.height;
+  const penStrokes = strokes.filter((s) => s.tool === 'pen' && s.points.length > 0);
   if (penStrokes.length === 0) return '';
 
   // Compute tight bounding box around ink strokes with generous margin for accurate OCR
@@ -2729,7 +3072,7 @@ function exportHandwritePngDataUrl() {
   }
   const pad = 36;
   const srcW = Math.max(240, canvas.clientWidth || 800);
-  const srcH = state.hw.height;
+  const srcH = pageHeight;
   const x0 = Math.max(0, Math.floor(minX - pad));
   const y0 = Math.max(0, Math.floor(minY - pad));
   const x1 = Math.min(srcW, Math.ceil(maxX + pad));
@@ -2751,31 +3094,51 @@ function exportHandwritePngDataUrl() {
   ctx.scale(scale, scale);
   ctx.translate(-x0, -y0);
 
-  for (const s of state.hw.strokes) {
+  for (const s of strokes) {
     drawStrokeOnCtx(ctx, s, '#111111', '#ffffff', true);
   }
   return off.toDataURL('image/png');
 }
 
 async function convertHandwritingToMarkdownAction() {
-  if (state.hw.converting) return;
-  const dataUrl = exportHandwritePngDataUrl();
-  if (!dataUrl) {
+  if (state.hw.converting || state.hw.savingSketch) return;
+  const cur = currentHwPage();
+  cur.strokes = state.hw.strokes;
+  cur.height = state.hw.height;
+
+  const nonEmptyPages = state.hw.pages
+    .map((p, idx) => ({ page: p, num: idx + 1, dataUrl: exportHandwritePngDataUrl(p) }))
+    .filter((x) => Boolean(x.dataUrl));
+
+  if (nonEmptyPages.length === 0) {
     showToast('Write something on the canvas first.', true);
     return;
   }
 
   state.hw.converting = true;
+  state.hw.convertLabel = nonEmptyPages.length > 1 ? `Converting 1/${nonEmptyPages.length}...` : 'Converting...';
   renderNotesView();
   try {
-    const res = await api('/api/notes/handwriting-to-md', {
-      method: 'POST',
-      body: JSON.stringify({
-        image_base64: dataUrl,
-        date: state.noteDate,
-      }),
-    });
-    const md = (res.markdown || '').trim();
+    const parts = [];
+    let usedModel = '';
+    for (let i = 0; i < nonEmptyPages.length; i++) {
+      if (nonEmptyPages.length > 1) {
+        state.hw.convertLabel = `Converting ${i + 1}/${nonEmptyPages.length}...`;
+        renderNotesView();
+      }
+      const res = await api('/api/notes/handwriting-to-md', {
+        method: 'POST',
+        body: JSON.stringify({
+          image_base64: nonEmptyPages[i].dataUrl,
+          date: state.noteDate,
+        }),
+      });
+      usedModel = res.model || usedModel;
+      const mdPart = (res.markdown || '').trim();
+      if (mdPart) parts.push(mdPart);
+    }
+
+    const md = parts.join('\n\n---\n\n').trim();
     if (!md) {
       showToast('The model returned empty text — try writing larger or darker.', true);
       return;
@@ -2792,11 +3155,46 @@ async function convertHandwritingToMarkdownAction() {
     state.noteDirty = true;
     await saveCurrentDailyNote({ silent: true });
     setNoteTab('write');
-    showToast(`Converted handwriting using ${res.model}.`);
+    const pageWord = nonEmptyPages.length === 1 ? 'page' : `${nonEmptyPages.length} pages`;
+    showToast(`Converted ${pageWord} using ${usedModel || 'vision model'}.`);
   } catch (err) {
     showToast(`Handwriting conversion failed: ${err.message}`, true);
   } finally {
     state.hw.converting = false;
+    state.hw.convertLabel = '';
+    renderNotesView();
+  }
+}
+
+async function saveHandwritingSketchAction() {
+  if (state.hw.savingSketch || state.hw.converting) return;
+  const dataUrl = exportHandwritePngDataUrl();
+  if (!dataUrl) {
+    showToast('Draw a sketch on this page first.', true);
+    return;
+  }
+
+  state.hw.savingSketch = true;
+  renderNotesView();
+  try {
+    const res = await api('/api/notes/handwriting-save', {
+      method: 'POST',
+      body: JSON.stringify({
+        image_base64: dataUrl,
+        date: state.noteDate,
+        page_number: state.hw.pageIndex + 1,
+      }),
+    });
+    const editor = document.getElementById('daily-note-editor');
+    const existing = editor.value.trimEnd();
+    editor.value = existing ? `${existing}\n\n${res.wikilink}\n` : `${res.wikilink}\n`;
+    state.noteDirty = true;
+    await saveCurrentDailyNote({ silent: true });
+    showToast(`Saved sketch to ${res.rel_path} and embedded in note.`);
+  } catch (err) {
+    showToast(`Could not save sketch: ${err.message}`, true);
+  } finally {
+    state.hw.savingSketch = false;
     renderNotesView();
   }
 }
@@ -2960,6 +3358,7 @@ function setupHandwriteCanvas() {
     if (state.hw.activeStroke.points.length > 0) {
       state.hw.activeStroke.ts = Date.now();
       state.hw.strokes.push(state.hw.activeStroke);
+      renderHwPagesBar();
     }
     state.hw.activeStroke = null;
     state.hw.activePointerId = null;
@@ -3012,18 +3411,26 @@ function setupHandwriteCanvas() {
   }
   document.getElementById('btn-hw-undo').addEventListener('click', () => {
     state.hw.strokes.pop();
+    renderHwPagesBar();
     resizeAndRedrawHandwriteCanvas();
   });
   document.getElementById('btn-hw-clear').addEventListener('click', () => {
-    state.hw.strokes = [];
+    state.hw.strokes.length = 0;
     state.hw.activeStroke = null;
+    renderHwPagesBar();
     resizeAndRedrawHandwriteCanvas();
   });
   document.getElementById('btn-hw-expand').addEventListener('click', () => {
     state.hw.height = Math.min(2200, state.hw.height + 360);
+    currentHwPage().height = state.hw.height;
     resizeAndRedrawHandwriteCanvas();
   });
+  document.getElementById('btn-hw-add-page')?.addEventListener('click', addHwPage);
+  document.getElementById('btn-hw-remove-page')?.addEventListener('click', removeCurrentHwPage);
+  document.getElementById('btn-hw-save-sketch')?.addEventListener('click', saveHandwritingSketchAction);
   document.getElementById('btn-hw-convert').addEventListener('click', convertHandwritingToMarkdownAction);
+  syncHwFromActivePage();
+  renderHwPagesBar();
 }
 
 // =========================================================================
@@ -3102,6 +3509,14 @@ function bindEvents() {
     state.weeklyCursor = addDaysIso(state.weeklyCursor, 7);
     renderWeekly();
   });
+  for (const btn of document.querySelectorAll('[data-weekly-layout]')) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.weeklyLayout === 'timeline' ? 'timeline' : 'columns';
+      state.weeklyLayout = next;
+      try { localStorage.setItem('canopy-weekly-layout', next); } catch (_) {}
+      renderWeekly();
+    });
+  }
   document.getElementById('weekly-open-note').addEventListener('click', () => openDailyNoteForDate(state.selectedDate));
   document.getElementById('weekly-add-event').addEventListener('click', () => openEventDialog(null, state.selectedDate, 'weekly'));
 

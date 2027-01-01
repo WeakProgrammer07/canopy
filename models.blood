@@ -243,6 +243,23 @@ pub struct HandwritingConvertResponse {
     pub error: str = "",
 }
 
+@derive(std.Json)
+pub struct HandwritingSaveRequest {
+    pub image_base64: str = "",
+    pub date: str = "",
+    pub page_number: u64 = 1u64,
+    pub label: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct HandwritingSaveResponse {
+    pub ok: bool = false,
+    pub filename: str = "",
+    pub rel_path: str = "",
+    pub wikilink: str = "",
+    pub error: str = "",
+}
+
 @derive(std.Json, Eq)
 pub struct GcalSyncStatus {
     pub enabled: bool = false,
