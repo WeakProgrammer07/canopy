@@ -2679,6 +2679,15 @@ body.is-handwriting textarea {
   -webkit-user-select: text;
 }
 
+/* Give the handwriting canvas the full page width by hiding the right rail while handwriting */
+body.is-handwriting .notes-split {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body.is-handwriting .notes-rail {
+  display: none;
+}
+
 .handwrite-bar {
   display: flex;
   align-items: center;

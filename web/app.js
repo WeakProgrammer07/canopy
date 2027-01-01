@@ -2101,11 +2101,13 @@ function setNoteTab(tab) {
 
   if (isHandwrite) {
     hwPanel.removeAttribute('hidden');
-    requestAnimationFrame(() => resizeAndRedrawHandwriteCanvas());
   } else {
     hwPanel.setAttribute('hidden', 'until-found');
   }
   updateHandwritingBodyClass();
+  if (isHandwrite) {
+    requestAnimationFrame(() => resizeAndRedrawHandwriteCanvas());
+  }
 }
 
 function appendInlineMarkdown(parent, text, linkMap) {
