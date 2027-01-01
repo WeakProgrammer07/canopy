@@ -425,8 +425,40 @@ function eventOccursOnDate(ev, isoDate) {
   return false;
 }
 
+function taskOccursOnDate(task, isoDate) {
+  if (!task.due_date) return false;
+  if (task.due_date === isoDate) return true;
+  if (task.done) return false;
+  const rec = (task.recurrence || 'none').toLowerCase();
+  if (rec === 'none' || isoDate < task.due_date) return false;
+  const s = parsePlainDate(task.due_date);
+  const t = parsePlainDate(isoDate);
+  if (!s || !t) return false;
+  if (rec === 'daily') return true;
+  if (rec === 'weekdays') {
+    const dow = weekdayOfIso(isoDate);
+    return dow >= 1 && dow <= 5;
+  }
+  if (rec === 'weekly') return weekdayOfIso(task.due_date) === weekdayOfIso(isoDate);
+  if (rec === 'biweekly') {
+    const diff = daysBetweenIso(task.due_date, isoDate);
+    return diff >= 0 && diff % 14 === 0;
+  }
+  if (rec === 'monthly') return t.day === Math.min(s.day, daysInMonth(t.year, t.month));
+  if (rec === 'yearly') return t.month === s.month && t.day === Math.min(s.day, daysInMonth(t.year, t.month));
+  return false;
+}
+
 function getItemsForDate(isoDate, { includeWeekly = false } = {}) {
-  const tasks = allTasks().filter((t) => t.due_date === isoDate && matchesSearch(`${t.title} ${t.tags.join(' ')} ${t.notes}`));
+  const tasks = allTasks()
+    .filter((t) => taskOccursOnDate(t, isoDate) && matchesSearch(`${t.title} ${t.tags.join(' ')} ${t.notes}`))
+    .sort((a, b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      const at = a.due_time || '99:99';
+      const bt = b.due_time || '99:99';
+      if (at !== bt) return at.localeCompare(bt);
+      return (PRIORITY_RANK[b.priority] || 0) - (PRIORITY_RANK[a.priority] || 0);
+    });
   const events = (state.snapshot?.events || [])
     .filter((ev) => (includeWeekly || (ev.scope || 'main') !== 'weekly') && eventOccursOnDate(ev, isoDate) && matchesSearch(`${ev.title} ${ev.notes}`))
     .sort((a, b) => {
@@ -966,7 +998,7 @@ function renderWeekly() {
     head.innerHTML = `<div class="week-day">${WEEKDAY_SHORT[i]}</div><div class="week-num">${d.day}</div>`;
     col.appendChild(head);
 
-    const { events } = getItemsForDate(iso, { includeWeekly: true });
+    const { tasks, events } = getItemsForDate(iso, { includeWeekly: true });
     for (const ev of events) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -977,6 +1009,20 @@ function renderWeekly() {
         state.selectedDate = iso;
         renderDayPane('weekly');
         openEventDialog(ev);
+      });
+      col.appendChild(btn);
+    }
+    for (const t of tasks) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `cal-entry${t.done ? ' is-done' : ''}`;
+      const label = t.due_time ? `${t.due_time} ${t.title}` : t.title;
+      btn.innerHTML = `<span class="cal-box"></span><span class="cal-entry-text">${escapeHtml(label)}</span>`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.selectedDate = iso;
+        renderDayPane('weekly');
+        openTaskDialog(t);
       });
       col.appendChild(btn);
     }
@@ -991,17 +1037,27 @@ function renderDayPane(view = 'calendar') {
   const iso = state.selectedDate;
   const today = todayPlainIso();
   document.getElementById(`${prefix}-title`).textContent = formatHumanDate(iso);
-  const { events } = getItemsForDate(iso, { includeWeekly: isWeekly });
-  document.getElementById(`${prefix}-sub`).textContent =
-    `${iso === today ? 'Today · ' : ''}${events.length === 0 ? 'Nothing scheduled' : `${events.length} event${events.length === 1 ? '' : 's'}`}`;
+  const { tasks, events } = getItemsForDate(iso, { includeWeekly: isWeekly });
+  const visibleTasks = isWeekly ? tasks : [];
+  const total = events.length + visibleTasks.length;
+
+  let countLabel = 'Nothing scheduled';
+  if (total > 0) {
+    if (isWeekly && visibleTasks.length > 0) {
+      countLabel = `${events.length} event${events.length === 1 ? '' : 's'}, ${visibleTasks.length} task${visibleTasks.length === 1 ? '' : 's'}`;
+    } else {
+      countLabel = `${events.length} event${events.length === 1 ? '' : 's'}`;
+    }
+  }
+  document.getElementById(`${prefix}-sub`).textContent = `${iso === today ? 'Today · ' : ''}${countLabel}`;
 
   const list = document.getElementById(`${prefix}-list`);
   list.innerHTML = '';
 
-  if (events.length === 0) {
+  if (total === 0) {
     const empty = document.createElement('p');
     empty.className = 'empty-note';
-    empty.textContent = 'No events on this day.';
+    empty.textContent = isWeekly ? 'No events or due tasks on this day.' : 'No events on this day.';
     list.appendChild(empty);
     return;
   }
@@ -1047,6 +1103,50 @@ function renderDayPane(view = 'calendar') {
     editBtn.className = 'quiet-btn';
     editBtn.textContent = 'Edit';
     editBtn.addEventListener('click', () => openEventDialog(ev));
+
+    row.append(left, editBtn);
+    list.appendChild(row);
+  }
+
+  for (const t of visibleTasks) {
+    const row = document.createElement('div');
+    row.className = 'day-row';
+
+    const left = document.createElement('div');
+    left.className = 'day-row-left';
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'task-cb';
+    cb.checked = t.done;
+    cb.setAttribute('aria-label', `Mark "${t.title}" complete`);
+    cb.addEventListener('change', () => toggleTask(t.id));
+
+    const info = document.createElement('div');
+    const title = document.createElement('div');
+    title.className = 'day-row-title';
+    title.textContent = t.title;
+    if (t.done) title.style.textDecoration = 'line-through';
+    info.appendChild(title);
+
+    const bits = [];
+    if (t.due_time) bits.push(t.due_time);
+    if (t.priority && t.priority !== 'none') bits.push(capitalize(t.priority));
+    if (t.recurrence && t.recurrence !== 'none') bits.push(`Repeats ${t.recurrence}`);
+    if (bits.length > 0) {
+      const meta = document.createElement('div');
+      meta.className = 'day-row-meta';
+      meta.textContent = bits.join(' · ');
+      info.appendChild(meta);
+    }
+
+    left.append(cb, info);
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'quiet-btn';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', () => openTaskDialog(t));
 
     row.append(left, editBtn);
     list.appendChild(row);
