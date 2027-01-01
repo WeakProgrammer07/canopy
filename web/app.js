@@ -3029,14 +3029,10 @@ function removeCurrentHwPage() {
   resizeAndRedrawHandwriteCanvas();
 }
 
-function exportHandwritePngDataUrl(targetPage = null) {
-  const canvas = document.getElementById('handwrite-canvas');
-  const strokes = targetPage ? targetPage.strokes : state.hw.strokes;
-  const pageHeight = targetPage ? targetPage.height : state.hw.height;
-  const penStrokes = strokes.filter((s) => s.tool === 'pen' && s.points.length > 0);
-  if (penStrokes.length === 0) return '';
+function computeInkCropBox(strokes, srcW, srcH, pad = 20, maxDim = 768, maxScale = 1.25) {
+  const penStrokes = (strokes || []).filter((s) => s.tool === 'pen' && s.points && s.points.length > 0);
+  if (penStrokes.length === 0) return null;
 
-  // Compute tight bounding box around ink strokes with generous margin for accurate OCR
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const s of penStrokes) {
     for (const p of s.points) {
@@ -3046,29 +3042,39 @@ function exportHandwritePngDataUrl(targetPage = null) {
       if (p.y > maxY) maxY = p.y;
     }
   }
-  const pad = 36;
-  const srcW = Math.max(240, canvas.clientWidth || 800);
-  const srcH = pageHeight;
+  const safeW = Math.max(240, srcW || 800);
+  const safeH = Math.max(120, srcH || 400);
   const x0 = Math.max(0, Math.floor(minX - pad));
   const y0 = Math.max(0, Math.floor(minY - pad));
-  const x1 = Math.min(srcW, Math.ceil(maxX + pad));
-  const y1 = Math.min(srcH, Math.ceil(maxY + pad));
-  const cropW = Math.max(220, x1 - x0);
-  const cropH = Math.max(120, y1 - y0);
+  const x1 = Math.min(safeW, Math.ceil(maxX + pad));
+  const y1 = Math.min(safeH, Math.ceil(maxY + pad));
+  const cropW = Math.max(120, x1 - x0);
+  const cropH = Math.max(80, y1 - y0);
 
-  // Cap max dimension to 1024px at 2x crisp resolution on pure white background (fast on Raspberry Pi 8GB)
-  const scale = Math.min(2, 1024 / Math.max(cropW, cropH));
-  const outW = Math.round(cropW * scale);
-  const outH = Math.round(cropH * scale);
+  const scale = Math.min(maxScale, maxDim / Math.max(cropW, cropH));
+  const outW = Math.max(1, Math.round(cropW * scale));
+  const outH = Math.max(1, Math.round(cropH * scale));
+  return { x0, y0, cropW, cropH, scale, outW, outH };
+}
+
+function exportHandwritePngDataUrl(targetPage = null, opts = {}) {
+  const canvas = document.getElementById('handwrite-canvas');
+  const strokes = targetPage ? targetPage.strokes : state.hw.strokes;
+  const pageHeight = targetPage ? targetPage.height : state.hw.height;
+  const pad = opts.pad ?? 28;
+  const maxDim = opts.maxDim ?? 1200;
+  const maxScale = opts.maxScale ?? 2;
+  const box = computeInkCropBox(strokes, canvas.clientWidth || 800, pageHeight, pad, maxDim, maxScale);
+  if (!box) return '';
 
   const off = document.createElement('canvas');
-  off.width = outW;
-  off.height = outH;
+  off.width = box.outW;
+  off.height = box.outH;
   const ctx = off.getContext('2d');
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, outW, outH);
-  ctx.scale(scale, scale);
-  ctx.translate(-x0, -y0);
+  ctx.fillRect(0, 0, box.outW, box.outH);
+  ctx.scale(box.scale, box.scale);
+  ctx.translate(-box.x0, -box.y0);
 
   for (const s of strokes) {
     drawStrokeOnCtx(ctx, s, '#111111', '#ffffff', true);
@@ -3082,8 +3088,14 @@ async function convertHandwritingToMarkdownAction() {
   cur.strokes = state.hw.strokes;
   cur.height = state.hw.height;
 
+  // Tight 20px margin and 768px cap for OCR cuts vision tokens by ~44% on Pi 5 CPU
+  // while keeping crisp vector-rendered strokes.
   const nonEmptyPages = state.hw.pages
-    .map((p, idx) => ({ page: p, num: idx + 1, dataUrl: exportHandwritePngDataUrl(p) }))
+    .map((p, idx) => ({
+      page: p,
+      num: idx + 1,
+      dataUrl: exportHandwritePngDataUrl(p, { pad: 20, maxDim: 768, maxScale: 1.25 }),
+    }))
     .filter((x) => Boolean(x.dataUrl));
 
   if (nonEmptyPages.length === 0) {
