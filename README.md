@@ -6,14 +6,15 @@ Built with a native Blood HTTP server and a dependency-free HTML/CSS/JS frontend
 
 ## Features
 
-- **Calendar & Weekly Schedule** — Events-only Month and Weekly views with a Selected Day schedule pane, recurring events, weekly-only class scope, 12 muted nature colours, and optional **built-in two-way Google Calendar API v3 sync** (supports both free Google Cloud Service Account JSON and OAuth2 refresh tokens).
-- **Daily Notes (`Obsidian-Git` linked)** — Write and preview daily notes (`Daily/YYYY-MM-DD.md`) directly inside a separate linked Obsidian Git repository (or Canopy's vault), with `[[wikilink]]` resolution, clickable linked-note reader modal, vault-wide backlinks, one-click `Insert schedule`, live file-watch reload, and independent Obsidian Git `Sync` / `Pull`.
+- **Calendar & Weekly Schedule** — Events-only Month view and an hourly Weekly timeline (6 AM – 10 PM, with overlap layout, `All day` strip, dashed timed tasks, and live current-time line). Weekly defaults to a single-day view with a 7-day selector bar and indicator dots across desktop, iPad, and phone, with a **`Day | Week`** toggle to expand to all 7 columns. Includes recurring events, weekly-only class scope, 12 muted nature colours, and optional **built-in two-way Google Calendar API v3 sync** (supports both free Google Cloud Service Account JSON and OAuth2 refresh tokens).
+- **Daily Notes & Handwriting (`Obsidian-Git` linked)** — Write and preview daily notes (`Daily/YYYY-MM-DD.md`) directly inside a separate linked Obsidian Git repository (or Canopy's vault), with `[[wikilink]]` resolution, clickable linked-note reader modal, vault-wide backlinks, one-click `Insert schedule`, live file-watch reload, and independent Obsidian Git `Sync` / `Pull`. Includes a multi-page **Handwrite** tab with Apple Pencil palm rejection, Vision OCR to Markdown (**`llama.cpp`**, **Ollama**, or **Gemini API**), **Save sketch** PNG export (`Daily/attachments/`), inline `![[sketch-...png]]` rendering in Preview, and safe orphan pruning (`POST /api/notes/attachments-prune`).
 - **Tasks** (`tasks.md`) — Actionable to-dos with `All / Today / Upcoming / Completed` views, due dates and times, priorities (`low`, `medium`, `high`, `urgent`), `#tags`, recurrence (`daily`, `weekdays`, `weekly`, `biweekly`, `monthly`, `yearly`), subtasks, notes, and Timer links.
 - **Custom Lists** (`lists/<slug>.md`) — Uncluttered checklists (groceries, packing, reading, ideas) kept completely separate from Tasks, Calendar, and Timer. Supports optional descriptions, item notes, inline editing, `Clear checked`, and direct delete confirmation.
 - **Timer** (`pomodoro/sessions.md`) — Shared server-side focus, short break, and long break timer synced live across all open devices via SSE (using wall-clock timestamps so backgrounded mobile tabs never drift), with a circular progress ring, optional task linking, customizable durations, auto-start breaks, optional audio chime, and logged session history.
 - **Live Instant Reload & Multi-Device Sync** — Uses Blood's native `watch` package and `http` Server-Sent Events (`/api/events/stream`) to push external Obsidian or `git pull` Markdown edits and UI mutations to every connected Mac, iPad, and phone immediately without manual refreshes.
 - **Git Sync (Obsidian Git style)** — Stages, commits, pulls (`--rebase --autostash`), and pushes using your local `git` credentials. Supports either a dedicated vault repo or a single subfolder inside an existing Obsidian Git repository. Auto-sync defaults to `0` (manual).
-- **Responsive Across Devices** — Collapsible sidebar on desktop, swipeable drawer on iPad and phone, bottom tab bar on phone, `16px` mobile inputs to avoid iOS Safari auto-zoom, and 6 nature themes (`Forest`, `Coastal`, `Desert`, `Alpine`, `Meadow`, `Dusk`) in Light / Dark / System modes.
+- **Backend Reliability & Speed** — Crash-safe atomic file writes (temp file + rename, keeping mode `0600` on config, GCal ledger, and temp key/request files), an in-memory parsed vault snapshot + 15 s git-status cache invalidated by writes and the file watcher, and a dedicated background sync worker thread for Git auto-sync and Google Calendar API calls with mutex job guards so slow remotes never block HTTP requests.
+- **Responsive Across Devices** — Collapsible sidebar on desktop, swipeable drawer on iPad and phone, bottom tab bar on phone, `16px` mobile inputs to avoid iOS Safari auto-zoom, and 6 calibrated nature themes (`Forest`, `Coastal`, `Desert`, `Alpine`, `Meadow`, `Dusk`) in Light / Dark / System modes with live preview cards.
 
 ## Vault Layout
 
@@ -136,6 +137,19 @@ Then open `https://<your-machine>.<tailnet>.ts.net/` on your iPhone or iPad and 
 
   Create a task triggered **At log on** running `powershell.exe` with arguments `-WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\path\to\canopy\run.ps1"`.
 
+### Handwriting OCR (`llama.cpp`)
+
+Canopy supports **OpenAI-compatible** servers (`llama.cpp` `llama-server`, `mlx-vlm`, LM Studio), **Ollama**, and **Gemini API** in **Settings**. For a fast cross-OS local setup (`Qwen2.5-VL-3B-Instruct-Q4_K_M` + `mmproj-Q8_0`):
+
+```sh
+llama-server \
+  -m Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf \
+  --mmproj mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf \
+  --host 127.0.0.1 --port 8081 -c 4096 -np 1 -fa on --temp 0.0
+```
+
+Then set **Provider** to `OpenAI-compatible`, **Endpoint** to `http://127.0.0.1:8081`, and **Model** to `Qwen2.5-VL-3B-Instruct-Q4_K_M`. (Add `-t 4` on a Raspberry Pi 5; [scripts/setup-pi.sh](scripts/setup-pi.sh) configures this automatically.)
+
 ### Health Check
 
 `GET /api/health` returns a JSON status (`ok`, `degraded`, or `down` with HTTP `503`) covering uptime, vault counts, Git / Obsidian Git / Google Calendar sync state, in-memory cache stats, and any issues. Add `?probe=1` to also check that the handwriting vision server is reachable (one request, max 2 seconds).
@@ -148,19 +162,25 @@ curl -s http://127.0.0.1:8080/api/health | jq '.status, .issues'
 
 ```text
 canopy/
-├── package.blood       # Blood package manifest (depends on `http`)
-├── main.blood          # Entry point, CLI/env config, signal handling & auto-sync tick
-├── server.blood        # HTTP routes, static file serving & shared state
+├── package.blood       # Blood package manifest (depends on `http` and `watch`)
+├── main.blood          # Entry point, CLI/env config, watcher & background sync worker threads
+├── server.blood        # HTTP routes, snapshot/git cache, job guards, health & static serving
 ├── models.blood        # Shared JSON-serializable structs & API payloads
 ├── markdown.blood      # Obsidian-compatible Markdown & YAML frontmatter parser/serializer
-├── storage.blood       # Vault CRUD (tasks, custom lists, events, Pomodoro logs)
+├── storage.blood       # Atomic vault CRUD (tasks, lists, events, Pomodoro) & 0600 private writes
 ├── git_sync.blood      # Local git CLI wrapper (status, init, remote, pull, commit, push)
-├── app_tests.blood     # Unit & integration tests (incl. bare-remote git sync & HTTP loopback)
-├── run.sh              # Build-and-run helper script
+├── gcal_sync.blood     # Built-in two-way Google Calendar API v3 sync & ledger
+├── daily_notes.blood   # Obsidian-Git daily notes, wikilinks, backlinks, attachments & prune
+├── handwriting.blood   # Vision OCR (llama.cpp/OpenAI, Ollama, Gemini) & PNG sketch saving
+├── app_tests.blood     # Unit & integration tests (sync, cache, worker, health, attachments, OCR)
+├── scripts/
+│   └── setup-pi.sh     # Turnkey Raspberry Pi 5 (8 GB) setup script
+├── run.sh              # Build-and-run helper (macOS & Linux)
+├── run.ps1             # Build-and-run helper (Windows)
 └── web/
     ├── index.html      # App shell, views & native <dialog> modals
-    ├── styles.css      # Responsive light/dark styling (no build step)
-    ├── app.js          # Client state, calendar, tasks, lists, timer & API calls
+    ├── styles.css      # Responsive themes & layout (no build step)
+    ├── app.js          # Client state, calendar, weekly Day/Week, tasks, lists, notes & timer
     └── favicon.svg     # Canopy leaf icon
 ```
 
@@ -174,5 +194,6 @@ export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
 blood check
 blood test --show-output
 blood lint
+blood lint --dead
 blood build -o ./canopy
 ```
