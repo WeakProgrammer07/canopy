@@ -153,7 +153,7 @@ const state = {
     paper: 'ruled',
     pencilOnly: false,
     autoPalmDetected: false,
-    height: 460,
+    height: 820,
     strokes: [],
     activeStroke: null,
     activePointerId: null,
