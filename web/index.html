@@ -926,6 +926,12 @@
             </div>
           </div>
 
+          <div class="field">
+            <label for="cfg-gcal-readonly-cals">Read-only calendars to import (optional, comma-separated IDs)</label>
+            <span id="cfg-gcal-ro-hint" class="hint">Pull-only calendars (e.g. en-gb.canadian#holiday@group.v.calendar.google.com). Shown in Stone colour and never pushed back to your primary calendar.</span>
+            <input type="text" id="cfg-gcal-readonly-cals" name="gcal_readonly_calendars" aria-describedby="cfg-gcal-ro-hint" placeholder="en-gb.canadian#holiday@group.v.calendar.google.com" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+
           <label class="check-row">
             <input type="checkbox" id="cfg-gcal-include-weekly" name="gcal_include_weekly">
             Also sync Weekly-only classes to Google Calendar
@@ -985,6 +991,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app.js?v=6"></script>
+  <script type="module" src="/app.js?v=7"></script>
 </body>
 </html>

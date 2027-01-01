@@ -1977,6 +1977,7 @@ function populateSettingsModal() {
   document.getElementById('cfg-gcal-refresh-token').value = '';
   document.getElementById('cfg-gcal-client-secret').placeholder = gcal.has_credentials ? 'Saved — leave blank to keep' : 'Enter client secret';
   document.getElementById('cfg-gcal-refresh-token').placeholder = gcal.has_credentials ? 'Saved — leave blank to keep' : 'Enter refresh token';
+  document.getElementById('cfg-gcal-readonly-cals').value = cfg.gcal_readonly_calendars || '';
   document.getElementById('cfg-gcal-include-weekly').checked = Boolean(cfg.gcal_include_weekly);
   updateGcalAuthVisibility();
 
@@ -2876,6 +2877,7 @@ function bindEvents() {
       gcal_refresh_token: document.getElementById('cfg-gcal-refresh-token').value.trim(),
       gcal_auto_sync_minutes: Number(document.getElementById('cfg-gcal-auto-sync').value) || 0,
       gcal_include_weekly: document.getElementById('cfg-gcal-include-weekly').checked,
+      gcal_readonly_calendars: document.getElementById('cfg-gcal-readonly-cals').value.trim(),
       gcal_clear_credentials: false,
     };
     try {

@@ -666,6 +666,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 gcal_refresh_token: next_refresh,
                 gcal_auto_sync_minutes: body.gcal_auto_sync_minutes,
                 gcal_include_weekly: body.gcal_include_weekly,
+                gcal_readonly_calendars: body.gcal_readonly_calendars.trim(),
             }
 
             let mk_res: Result<(), std.sys.IoError> = try ensure_vault_dirs(next_cfg)

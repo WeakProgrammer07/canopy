@@ -350,7 +350,7 @@ pub fn gcal_event_to_canopy(g: GcalApiEvent, canopy_id: str, color: str, scope: 
         all_day: is_all_day,
         color: if color.trim().is_empty() { "#5f7282" } else { color.clone() },
         recurrence: "none",
-        scope: if scope.trim() == "weekly" { "weekly" } else { "main" },
+        scope: if scope.trim() == "weekly" { "weekly" } else if scope.trim() == "readonly" { "readonly" } else { "main" },
         notes: g.description.trim(),
     }
 }
@@ -600,6 +600,7 @@ pub fn make_gcal_status(cfg: AppConfig, prev: GcalSyncStatus) -> GcalSyncStatus 
         timezone: if cfg.gcal_timezone.trim().is_empty() { "America/Edmonton" } else { cfg.gcal_timezone.trim() },
         auto_sync_minutes: cfg.gcal_auto_sync_minutes,
         include_weekly: cfg.gcal_include_weekly,
+        readonly_calendars: cfg.gcal_readonly_calendars.trim(),
         has_credentials: gcal_has_credentials(cfg),
         last_sync_at: prev.last_sync_at.clone(),
         last_sync_ms: prev.last_sync_ms,
@@ -697,10 +698,13 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
         gcal_events.push(move item)
     }
 
-    // Load Canopy events (filter out weekly-only classes unless explicitly opted in)
+    // Load Canopy events (never push read-only imported calendars back; skip weekly-only classes unless opted in)
     let all_canopy: Vec<CalendarEvent> = load_all_events(cfg)
     let canopy_events: Vec<CalendarEvent> = []
     for i in 0u64..all_canopy.len() {
+        if all_canopy[i].scope == "readonly" || all_canopy[i].id.starts_with("evt_gcal_ro_") {
+            continue
+        }
         if !cfg.gcal_include_weekly && all_canopy[i].scope == "weekly" {
             continue
         }
@@ -874,6 +878,55 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
         }
     }
 
+    // Pass 3: Pull-only read-only secondary Google Calendars (e.g. Holidays in Canada)
+    // Stored with scope="readonly" and Canopy Stone (#78756e), never pushed to primary Google Calendar.
+    if !cfg.gcal_readonly_calendars.trim().is_empty() {
+        let ro_cals: Vec<str> = cfg.gcal_readonly_calendars.split(",")
+        for ri in 0u64..ro_cals.len() {
+            let ro_id: str = ro_cals[ri].trim()
+            if ro_id.is_empty() || ro_id == cal_id {
+                continue
+            }
+            let ro_enc: str = url_encode_component(ro_id)
+            let ro_url: str = "https://www.googleapis.com/calendar/v3/calendars/${ro_enc}/events?singleEvents=true&maxResults=250&timeMin=${url_encode_component(time_min)}&timeMax=${url_encode_component(time_max)}"
+            let ro_resp: HttpApiResponse = GcalTransport.request("GET", ro_url, auth_header, "", "")
+            if ro_resp.status < 200u16 || ro_resp.status >= 300u16 {
+                continue
+            }
+            let ro_parsed: GcalEventsListResponse = std.json.decode<GcalEventsListResponse>(ro_resp.body) catch {
+                std.json.Bad { .. } => continue,
+            }
+            for ei in 0u64..ro_parsed.items.len() {
+                let rg: GcalApiEvent = ro_parsed.items[ei].clone()
+                if rg.status == "cancelled" || rg.id.trim().is_empty() {
+                    continue
+                }
+                let ev_id: str = "evt_gcal_ro_${sanitize_id(rg.id)}"
+                let incoming: CalendarEvent = gcal_event_to_canopy(rg, ev_id, "#78756e", "readonly")
+                if incoming.date.is_empty() {
+                    continue
+                }
+                let existing_idx: Option<u64> = find_canopy_index(all_canopy, incoming.id)
+                match existing_idx {
+                    .Some(ei2) => {
+                        if event_sync_fingerprint(all_canopy[ei2]) != event_sync_fingerprint(incoming) {
+                            let saved: Result<(), std.sys.IoError> = try save_event(cfg, incoming)
+                            if saved is .Ok(_) {
+                                pulled_updated += 1u64
+                            }
+                        }
+                    },
+                    .None => {
+                        let saved: Result<(), std.sys.IoError> = try save_event(cfg, incoming)
+                        if saved is .Ok(_) {
+                            pulled_created += 1u64
+                        }
+                    },
+                }
+            }
+        }
+    }
+
     ledger.calendar_id = cal_id.clone()
     ledger.last_sync_at = stamp.clone()
     let _saved_ledger: Result<(), std.sys.IoError> = try save_gcal_ledger(ledger_path, ledger)
@@ -886,6 +939,7 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
         timezone: tz,
         auto_sync_minutes: cfg.gcal_auto_sync_minutes,
         include_weekly: cfg.gcal_include_weekly,
+        readonly_calendars: cfg.gcal_readonly_calendars.trim(),
         has_credentials: gcal_has_credentials(cfg),
         last_sync_at: stamp,
         last_sync_ms: now_ms,

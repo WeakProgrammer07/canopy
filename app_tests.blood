@@ -431,6 +431,7 @@ test "google calendar all-day and timed event conversion and secret redaction" {
 
 priv struct MockGcalServer {
     pub events: Vec<GcalApiEvent> = [],
+    pub readonly_events: Vec<GcalApiEvent> = [],
     pub next_id: u64 = 1u64,
     pub token_calls: u64 = 0u64,
     pub post_calls: u64 = 0u64,
@@ -453,7 +454,11 @@ priv layer MockGcalTransport(box: std.sync.Shared<std.sync.Mutex<MockGcalServer>
             }
         }
         if method == "GET" && url.contains("/events") {
-            let items: Vec<GcalApiEvent> = std.sync.Shared.with_mutex(box, { mut m => m.events.clone() })
+            let items: Vec<GcalApiEvent> = if url.contains("holiday") {
+                std.sync.Shared.with_mutex(box, { mut m => m.readonly_events.clone() })
+            } else {
+                std.sync.Shared.with_mutex(box, { mut m => m.events.clone() })
+            }
             return HttpApiResponse {
                 status: 200u16,
                 body: std.json.encode(MockGcalListWrap { items: move items }),
@@ -552,6 +557,7 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
             gcal_client_secret: "test-client-secret",
             gcal_refresh_token: "test-refresh-token",
             gcal_include_weekly: false,
+            gcal_readonly_calendars: "en-gb.canadian#holiday@group.v.calendar.google.com",
         }
         seed_vault_if_empty(cfg)?
 
@@ -578,7 +584,7 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
             notes: "Weekly only class",
         })?
 
-        // Seed 1 remote Google Calendar event
+        // Seed 1 remote Google Calendar event + 1 read-only holiday calendar event
         let mock_box: std.sync.Shared<std.sync.Mutex<MockGcalServer>> = std.sync.Shared.new_mutex(MockGcalServer {
             events: [
                 GcalApiEvent {
@@ -589,6 +595,17 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
                     updated: "2027-01-10T09:00:00Z",
                     start: GcalEventTime { dateTime: "2027-02-12T09:30:00-07:00", timeZone: "America/Edmonton" },
                     end: GcalEventTime { dateTime: "2027-02-12T10:30:00-07:00", timeZone: "America/Edmonton" },
+                },
+            ],
+            readonly_events: [
+                GcalApiEvent {
+                    id: "holiday_canada_day",
+                    status: "confirmed",
+                    summary: "Canada Day",
+                    description: "",
+                    updated: "2027-01-01T00:00:00Z",
+                    start: GcalEventTime { date: "2027-07-01" },
+                    end: GcalEventTime { date: "2027-07-02" },
                 },
             ],
         })
@@ -614,17 +631,20 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
             TasksHttpApp,
             http.Call.Loopback,
         } {
-            // Sync 1: pushes local_ev (not weekly_ev) and pulls gcal_remote_1
+            // Sync 1: pushes local_ev (not weekly_ev), pulls gcal_remote_1 AND read-only Canada Day (in Stone, never pushed!)
             let r1: http.Response = http.call(http.Method.Post, "/api/gcal/sync")
             assert r1.status == 200u16
             let res1: GcalSyncResult = std.json.decode<GcalSyncResult>(r1.body.as_bytes().to_str()?)?
             assert res1.ok
             assert res1.pushed_created == 1u64
-            assert res1.pulled_created == 1u64
+            assert res1.pulled_created == 2u64
             assert res1.conflicts == 0u64
 
             let all_after_1: Vec<CalendarEvent> = load_all_events(cfg)
-            assert all_after_1.len() == 3u64
+            assert all_after_1.len() == 4u64
+            let ro_ev: CalendarEvent = find_event_by_id_test(cfg, "evt_gcal_ro_holiday_canada_day")?
+            assert ro_ev.scope == "readonly"
+            assert ro_ev.color == "#78756e"
             let remote_count: u64 = std.sync.Shared.with_mutex(mock_box, { mut m => m.events.len() })
             assert remote_count == 2u64
 

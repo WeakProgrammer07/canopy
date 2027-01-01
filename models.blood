@@ -127,6 +127,7 @@ pub struct AppConfig {
     pub gcal_refresh_token: str = "",
     pub gcal_auto_sync_minutes: u64 = 0u64,
     pub gcal_include_weekly: bool = false,
+    pub gcal_readonly_calendars: str = "",
 }
 
 @derive(std.Json, Eq)
@@ -229,6 +230,7 @@ pub struct GcalSyncStatus {
     pub timezone: str = "America/Edmonton",
     pub auto_sync_minutes: u64 = 0u64,
     pub include_weekly: bool = false,
+    pub readonly_calendars: str = "",
     pub has_credentials: bool = false,
     pub last_sync_at: str = "",
     pub last_sync_ms: u64 = 0u64,
@@ -372,6 +374,7 @@ pub struct ConfigUpdateRequest {
     pub gcal_refresh_token: str = "",
     pub gcal_auto_sync_minutes: u64 = 0u64,
     pub gcal_include_weekly: bool = false,
+    pub gcal_readonly_calendars: str = "",
     pub gcal_clear_credentials: bool = false,
 }
 
