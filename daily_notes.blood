@@ -336,6 +336,142 @@ priv fn note_excerpt(content: str) -> str {
     ""
 }
 
+pub struct NotesIndexEntry {
+    pub rel_path: str,
+    pub link_lines: Vec<str>,
+}
+
+pub struct NotesIndex {
+    pub root: str,
+    pub vault_files: Vec<str>,
+    pub link_entries: Vec<NotesIndexEntry>,
+}
+
+pub fn build_notes_index(root: str) -> NotesIndex needs { std.sys.Fs } {
+    let vault_files: Vec<str> = []
+    let link_entries: Vec<NotesIndexEntry> = []
+    let root_exists: bool = std.sys.Fs.exists(root) catch { std.sys.IoError { .. } => false }
+    if !root_exists {
+        return NotesIndex {
+            root: root.clone(),
+            vault_files: vault_files,
+            link_entries: link_entries,
+        }
+    }
+    collect_vault_md_files(root, "", mut vault_files, 0u64)
+    for i in 0u64..vault_files.len() {
+        let rel: str = vault_files[i].clone()
+        let full: str = std.path.join(root, rel)
+        let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        if raw_bytes.len() > 262_144u64 {
+            continue
+        }
+        let text: str = std.text.from_utf8_lossy(raw_bytes)
+        if !text.contains("[[") {
+            continue
+        }
+        let kept: Vec<str> = []
+        let lines: Vec<str> = text.replace("\r\n", "\n").lines()
+        for li in 0u64..lines.len() {
+            if lines[li].contains("[[") {
+                kept.push(lines[li].trim())
+            }
+        }
+        if kept.len() > 0u64 {
+            link_entries.push(NotesIndexEntry {
+                rel_path: rel,
+                link_lines: kept,
+            })
+        }
+    }
+    NotesIndex {
+        root: root.clone(),
+        vault_files: vault_files,
+        link_entries: link_entries,
+    }
+}
+
+priv fn find_daily_backlinks_in_index(idx: NotesIndex, date: str, daily_rel: str) -> Vec<DailyNoteBacklink> {
+    let out: Vec<DailyNoteBacklink> = []
+    let daily_no_ext: str = strip_md_ext(daily_rel)
+    let daily_lower: str = std.text.ascii_lower_str(daily_rel)
+
+    for i in 0u64..idx.link_entries.len() {
+        if out.len() >= 40u64 {
+            break
+        }
+        let rel: str = idx.link_entries[i].rel_path.clone()
+        if std.text.ascii_lower_str(rel) == daily_lower {
+            continue
+        }
+        for li in 0u64..idx.link_entries[i].link_lines.len() {
+            let line: str = idx.link_entries[i].link_lines[li].clone()
+            if line_mentions_note(line, date, daily_no_ext) {
+                let short_snip: str = if line.len() > 140u64 {
+                    "${safe_slice(line, 0u64, 140u64)}..."
+                } else {
+                    line
+                }
+                out.push(DailyNoteBacklink {
+                    title: basename_no_ext(rel),
+                    rel_path: rel.clone(),
+                    snippet: short_snip,
+                })
+                break
+            }
+        }
+    }
+    out
+}
+
+pub fn load_daily_note_with_index(cfg: AppConfig, date: str, idx: NotesIndex) -> DailyNote needs { std.sys.Fs } fails { std.Malformed } {
+    let clean_date: str = date.trim()
+    if !is_valid_iso_date(clean_date) {
+        fail std.Malformed { at: 0u64 }
+    }
+    let root: str = notes_repo_root(cfg)
+    let rel: str = daily_note_rel_path(cfg, clean_date)
+    let full: str = daily_note_abs_path(cfg, clean_date)
+    let exists: bool = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+    let content: str = if exists {
+        let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+            std.sys.IoError { .. } => [],
+        }
+        std.text.from_utf8_lossy(raw_bytes)
+    } else {
+        ""
+    }
+
+    let raw_links: Vec<DailyNoteLink> = extract_raw_wikilinks(content)
+    let resolved_links: Vec<DailyNoteLink> = []
+    for i in 0u64..raw_links.len() {
+        let item: DailyNoteLink = raw_links[i].clone()
+        match resolve_wikilink_in_files(idx.vault_files, item.target) {
+            .Some(found_rel) => {
+                item.rel_path = found_rel
+                item.exists = true
+            },
+            .None => {},
+        }
+        resolved_links.push(move item)
+    }
+
+    let backlinks: Vec<DailyNoteBacklink> = find_daily_backlinks_in_index(idx, clean_date, rel)
+    DailyNote {
+        date: clean_date.clone(),
+        title: clean_date,
+        content: content,
+        exists: exists,
+        rel_path: rel,
+        repo_name: repo_display_name(root),
+        using_obsidian_repo: has_obsidian_repo(cfg),
+        wikilinks: move resolved_links,
+        backlinks: move backlinks,
+    }
+}
+
 pub fn load_daily_note(cfg: AppConfig, date: str) -> DailyNote needs { std.sys.Fs } fails { std.Malformed } {
     let clean_date: str = date.trim()
     if !is_valid_iso_date(clean_date) {

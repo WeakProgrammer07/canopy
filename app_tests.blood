@@ -820,7 +820,7 @@ test "handwriting OCR markdown cleanup and HTTP endpoint (Ollama, OpenAI, Gemini
         let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
             config_path: std.path.join(tmp.path(), "config.json"),
             web_dir: std.path.join(tmp.path(), "web"),
-            config: cfg.clone(),
+            config: cfg,
             sync: SyncRecord {},
             timer: TimerState {},
         })
@@ -1253,7 +1253,7 @@ test "sketch attachments are served safely and orphans are pruned only on reques
         let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
             config_path: std.path.join(tmp.path(), "config.json"),
             web_dir: std.path.join(tmp.path(), "web"),
-            config: cfg.clone(),
+            config: cfg,
             sync: SyncRecord {},
             timer: TimerState {},
         })
@@ -1307,6 +1307,58 @@ test "sketch attachments are served safely and orphans are pruned only on reques
             assert real_res.deleted == 1u64
             assert http.call(http.Method.Get, "/api/notes/attachments/${b.filename}").status == 404u16
             assert http.call(http.Method.Get, "/api/notes/attachments/${a.filename}").status == 200u16
+        }
+    }
+}
+
+test "daily note backlink index is cached and invalidates on vault changes" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-notes-idx-")?
+        defer { tmp.close() ?? () }
+
+        let repo_dir: str = std.path.join(tmp.path(), "obsidian")
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, "Daily"))?
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, "Projects"))?
+        std.sys.write_text(std.path.join(repo_dir, "Daily/2027-01-01.md"), "Kickoff [[Plan]]\n")?
+        std.sys.write_text(std.path.join(repo_dir, "Projects/Plan.md"), "Linked from [[2027-01-01]]\n")?
+
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            obsidian_repo_path: repo_dir.clone(),
+            daily_notes_folder: "Daily",
+        }
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg,
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide { StateStore.Shared(s2), GcalTransport.Live(temp_base_dir()), MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+            let r1: http.Response = http.call(http.Method.Get, "/api/notes/daily/2027-01-01")
+            assert r1.status == 200u16
+            let n1: DailyNote = std.json.decode<DailyNote>(r1.body.as_bytes().to_str()?)?
+            assert n1.wikilinks.len() == 1u64
+            assert n1.wikilinks[0u64].exists
+            assert n1.backlinks.len() == 1u64
+            assert StateStore.get_notes_index(repo_dir) is .Some(_)
+
+            // Adding a new file on disk without invalidation serves the cached index
+            std.sys.write_text(std.path.join(repo_dir, "Projects/Extra.md"), "Also references [[2027-01-01]]\n")?
+            let r2: http.Response = http.call(http.Method.Get, "/api/notes/daily/2027-01-01")
+            let n2: DailyNote = std.json.decode<DailyNote>(r2.body.as_bytes().to_str()?)?
+            assert n2.backlinks.len() == 1u64
+
+            // Watcher/sync invalidation rebuilds the index and picks up the new backlink
+            publish_vault_changed("fs_watch")
+            assert StateStore.get_notes_index(repo_dir) is .None
+            let r3: http.Response = http.call(http.Method.Get, "/api/notes/daily/2027-01-01")
+            let n3: DailyNote = std.json.decode<DailyNote>(r3.body.as_bytes().to_str()?)?
+            assert n3.backlinks.len() == 2u64
         }
     }
 }

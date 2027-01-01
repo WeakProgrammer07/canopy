@@ -40,6 +40,7 @@ pub struct ServerState {
     pub revision: u64 = 1u64,
     pub vault_cache: Option<VaultCache> = .None,
     pub git_cache: Option<GitCache> = .None,
+    pub notes_index: Option<NotesIndex> = .None,
     pub cache_hits: u64 = 0u64,
     pub cache_misses: u64 = 0u64,
     pub git_busy: bool = false,
@@ -70,6 +71,8 @@ pub shareable service StateStore {
     fn get_cache_stats() -> VaultCacheStats
     fn get_git_cache(key: str, now_ms: u64) -> Option<GitCache>
     fn set_git_cache(move c: GitCache)
+    fn get_notes_index(root: str) -> Option<NotesIndex>
+    fn set_notes_index(move idx: NotesIndex, at_revision: u64)
     fn try_acquire_job(kind: str) -> bool
     fn release_job(kind: str)
     fn is_job_busy(kind: str) -> bool
@@ -154,6 +157,7 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
         std.sync.Shared.with_mutex(state, { mut s =>
             s.vault_cache = .None
             s.git_cache = .None
+            s.notes_index = .None
         })
     }
     fn get_cache_stats() -> VaultCacheStats {
@@ -176,6 +180,21 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
     }
     fn set_git_cache(move c: GitCache) {
         std.sync.Shared.with_mutex(state, { mut s => s.git_cache = .Some(move c) })
+    }
+    fn get_notes_index(root: str) -> Option<NotesIndex> {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            match s.notes_index.clone() {
+                .Some(idx) => if idx.root == root { .Some(idx) } else { .None },
+                .None => .None,
+            }
+        })
+    }
+    fn set_notes_index(move idx: NotesIndex, at_revision: u64) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if s.revision == at_revision {
+                s.notes_index = .Some(move idx)
+            }
+        })
     }
     // Test-and-set guards so the background worker and HTTP handlers never run
     // the same git / Google Calendar job concurrently.
@@ -1461,8 +1480,18 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
         },
         81u32 => {
             let date: str = req.param(0u64) ?? ""
+            let nroot: str = notes_repo_root(cfg)
+            let idx: NotesIndex = match StateStore.get_notes_index(nroot) {
+                .Some(cached) => cached,
+                .None => {
+                    let rev_before: u64 = StateStore.get_revision()
+                    let fresh: NotesIndex = build_notes_index(nroot)
+                    StateStore.set_notes_index(fresh.clone(), rev_before)
+                    fresh
+                },
+            }
             try {
-                let note: DailyNote = load_daily_note(cfg, date)?
+                let note: DailyNote = load_daily_note_with_index(cfg, date, idx)?
                 http.Response.json(200u16, note)
             } catch {
                 std.Malformed { .. } => http.Response.error_json(400u16, "bad_date", "Invalid date format (expected YYYY-MM-DD)"),

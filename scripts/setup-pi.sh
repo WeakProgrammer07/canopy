@@ -262,6 +262,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment="TMPDIR=/dev/shm"
 ExecStart=$LLAMA_BIN -m $MODEL_DIR/$MODEL_NAME --mmproj $MODEL_DIR/$MMPROJ_NAME --host 127.0.0.1 --port $OCR_PORT -c 4096 -np 1 -fa on -t $THREADS --temp 0.0
 Restart=on-failure
 RestartSec=5
@@ -304,6 +305,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=$CANOPY_DIR
 Environment="HOME=$HOME"
+Environment="TMPDIR=/dev/shm"
 Environment="PATH=$HOME/.local/bin:$HOME/.blood/bin:/usr/local/bin:/usr/bin:/bin"
 ExecStart=$CANOPY_DIR/canopy --port $PORT
 Restart=on-failure
