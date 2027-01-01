@@ -122,6 +122,16 @@ Then open `https://<your-machine>.<tailnet>.ts.net/` on your iPhone or iPad and 
 
   Then run `systemctl --user enable --now canopy`.
 
+- **Raspberry Pi 5 (8 GB, turnkey 24/7 hosting):**
+
+  Run [scripts/setup-pi.sh](scripts/setup-pi.sh) on the Pi to install dependencies, Blood, Canopy, Git vault sync, handwriting OCR (`llama.cpp` `Qwen2.5-VL-3B-Instruct-Q4_K_M` by default — pass `--ocr ollama` or `--ocr none` to switch), 24/7 `systemd --user` services with lingering, and Tailscale HTTPS:
+
+  ```sh
+  ./scripts/setup-pi.sh --vault-repo git@github.com:<you>/canopy-vault.git
+  ```
+
+  Optional flags: `--obsidian-repo <url>`, `--ocr llamacpp|ollama|none`, `--port 8080`, `--ocr-port 8081`, `--skip-tailscale`, `--skip-build`.
+
 - **Windows (Task Scheduler):**
 
   Create a task triggered **At log on** running `powershell.exe` with arguments `-WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\path\to\canopy\run.ps1"`.
