@@ -309,6 +309,13 @@ test "daily notes wikilink resolution, backlinks, and separate Obsidian Git sync
             let bad_resp: http.Response = http.call(http.Method.Get, "/api/notes/daily/not-a-date")
             assert bad_resp.status == 400u16
 
+            // Uncreated daily note starts clean (no duplicate # YYYY-MM-DD heading)
+            let empty_resp: http.Response = http.call(http.Method.Get, "/api/notes/daily/2027-01-15")
+            assert empty_resp.status == 200u16
+            let empty_note: DailyNote = std.json.decode<DailyNote>(empty_resp.body.as_bytes().to_str()?)?
+            assert !empty_note.exists
+            assert empty_note.content.is_empty()
+
             // Save a daily note with an existing wikilink [[Thesis]] and a missing wikilink [[Unwritten]]
             let save_body: str = std.json.encode(DailyNoteSaveRequest {
                 content: "# 2027-01-15\n\nWorked on [[Thesis|My Thesis]] and sketched [[Unwritten]].\n",

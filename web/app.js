@@ -2248,7 +2248,7 @@ async function loadDailyNoteView(iso, opts = {}) {
     state.notesIndex = index;
     const editor = document.getElementById('daily-note-editor');
     if (!opts.silent || !state.noteDirty) {
-      editor.value = note.content || `# ${state.noteDate}\n\n`;
+      editor.value = note.content || '';
       state.noteDirty = false;
       document.getElementById('notes-save-status').textContent = note.exists ? 'Saved' : 'New note';
     }
@@ -2633,10 +2633,10 @@ async function convertHandwritingToMarkdownAction() {
     const editor = document.getElementById('daily-note-editor');
     const insertMode = document.getElementById('hw-insert-mode').value;
     if (insertMode === 'replace') {
-      editor.value = `# ${state.noteDate}\n\n${md}\n`;
+      editor.value = `${md}\n`;
     } else {
       const existing = editor.value.trimEnd();
-      editor.value = existing ? `${existing}\n\n${md}\n` : `# ${state.noteDate}\n\n${md}\n`;
+      editor.value = existing ? `${existing}\n\n${md}\n` : `${md}\n`;
     }
     state.noteDirty = true;
     await saveCurrentDailyNote({ silent: true });
@@ -2884,7 +2884,7 @@ function bindEvents() {
       lines.push(`- ${timePrefix ? `${timePrefix} ` : ''}${ev.title}`);
     }
     const current = noteEditor.value.trimEnd();
-    noteEditor.value = `${current}\n\n${lines.join('\n')}\n`;
+    noteEditor.value = current ? `${current}\n\n${lines.join('\n')}\n` : `${lines.join('\n')}\n`;
     state.noteDirty = true;
     saveCurrentDailyNote();
   });
