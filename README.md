@@ -6,7 +6,8 @@ Built with a native Blood HTTP server and a dependency-free HTML/CSS/JS frontend
 
 ## Features
 
-- **Calendar** — Clean Month and Week views combining simple events and task due dates, with a Selected Day schedule pane, recurring events, and 12 muted nature colours.
+- **Calendar & Weekly Schedule** — Events-only Month and Weekly views with a Selected Day schedule pane, recurring events, weekly-only class scope, 12 muted nature colours, and optional **built-in two-way Google Calendar API v3 sync** (supports both free Google Cloud Service Account JSON and OAuth2 refresh tokens).
+- **Daily Notes (`Obsidian-Git` linked)** — Write and preview daily notes (`Daily/YYYY-MM-DD.md`) directly inside a separate linked Obsidian Git repository (or Canopy's vault), with `[[wikilink]]` resolution, clickable linked-note reader modal, vault-wide backlinks, one-click `Insert schedule`, live file-watch reload, and independent Obsidian Git `Sync` / `Pull`.
 - **Tasks** (`tasks.md`) — Actionable to-dos with `All / Today / Upcoming / Completed` views, due dates and times, priorities (`low`, `medium`, `high`, `urgent`), `#tags`, recurrence (`daily`, `weekdays`, `weekly`, `biweekly`, `monthly`, `yearly`), subtasks, notes, and Timer links.
 - **Custom Lists** (`lists/<slug>.md`) — Uncluttered checklists (groceries, packing, reading, ideas) kept completely separate from Tasks, Calendar, and Timer. Supports optional descriptions, item notes, inline editing, `Clear checked`, and direct delete confirmation.
 - **Timer** (`pomodoro/sessions.md`) — Shared server-side focus, short break, and long break timer synced live across all open devices via SSE (using wall-clock timestamps so backgrounded mobile tabs never drift), with a circular progress ring, optional task linking, customizable durations, auto-start breaks, optional audio chime, and logged session history.

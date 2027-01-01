@@ -7,6 +7,9 @@ pub struct ServerState {
     pub web_dir: str,
     pub config: AppConfig,
     pub sync: SyncRecord,
+    pub obsidian_sync: SyncRecord = SyncRecord {},
+    pub gcal_status: GcalSyncStatus = GcalSyncStatus {},
+    pub gcal_token: GcalTokenCache = GcalTokenCache {},
     pub timer: TimerState,
     pub revision: u64 = 1u64,
 }
@@ -16,10 +19,16 @@ pub service StateStore {
     fn get_config_path() -> str
     fn get_web_dir() -> str
     fn get_sync() -> SyncRecord
+    fn get_obsidian_sync() -> SyncRecord
+    fn get_gcal_status() -> GcalSyncStatus
+    fn get_gcal_token() -> GcalTokenCache
     fn get_timer() -> TimerState
     fn get_revision() -> u64
     fn set_config(move cfg: AppConfig)
     fn set_sync(move rec: SyncRecord)
+    fn set_obsidian_sync(move rec: SyncRecord)
+    fn set_gcal_status(move st: GcalSyncStatus)
+    fn set_gcal_token(move tok: GcalTokenCache)
     fn set_timer(move t: TimerState)
     fn bump_revision() -> u64
 }
@@ -37,6 +46,15 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
     fn get_sync() -> SyncRecord {
         std.sync.Shared.with_mutex(state, { mut s => s.sync.clone() })
     }
+    fn get_obsidian_sync() -> SyncRecord {
+        std.sync.Shared.with_mutex(state, { mut s => s.obsidian_sync.clone() })
+    }
+    fn get_gcal_status() -> GcalSyncStatus {
+        std.sync.Shared.with_mutex(state, { mut s => s.gcal_status.clone() })
+    }
+    fn get_gcal_token() -> GcalTokenCache {
+        std.sync.Shared.with_mutex(state, { mut s => s.gcal_token.clone() })
+    }
     fn get_timer() -> TimerState {
         std.sync.Shared.with_mutex(state, { mut s => s.timer.clone() })
     }
@@ -48,6 +66,15 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
     }
     fn set_sync(move rec: SyncRecord) {
         std.sync.Shared.with_mutex(state, { mut s => s.sync = move rec })
+    }
+    fn set_obsidian_sync(move rec: SyncRecord) {
+        std.sync.Shared.with_mutex(state, { mut s => s.obsidian_sync = move rec })
+    }
+    fn set_gcal_status(move st: GcalSyncStatus) {
+        std.sync.Shared.with_mutex(state, { mut s => s.gcal_status = move st })
+    }
+    fn set_gcal_token(move tok: GcalTokenCache) {
+        std.sync.Shared.with_mutex(state, { mut s => s.gcal_token = move tok })
     }
     fn set_timer(move t: TimerState) {
         std.sync.Shared.with_mutex(state, { mut s => s.timer = move t })
@@ -255,7 +282,7 @@ pub fn apply_timer_control(req: TimerControlRequest) -> TimerState needs { State
 
     StateStore.set_timer(next.clone())
     let live: TimerState = compute_live_timer(next, now_wall_ms())
-    publish_timer_sync(live.clone())
+    publish_timer_sync(live)
     if vault_dirty {
         publish_vault_changed("timer_logged")
     }
@@ -296,18 +323,79 @@ priv fn io_err_response(e: std.sys.IoError) -> http.Response {
     http.Response.error_json(500u16, "io_error", "${std.sys.IoKind.message(e.kind)}: ${e.path}")
 }
 
+pub fn redact_config_secrets(cfg: AppConfig) -> AppConfig {
+    let clean: AppConfig = cfg.clone()
+    clean.gcal_client_secret = ""
+    clean.gcal_refresh_token = ""
+    clean
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some(b - 48u8)
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some(b - 55u8)
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some(b - 87u8)
+    }
+    .None
+}
+
+priv fn url_decode_query_val(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b == 43u8 {
+            out.push_byte(32u8)
+            i += 1u64
+        } else if b == 37u8 && i + 2u64 < n {
+            let hi: Option<u8> = hex_val(s.byte(i + 1u64))
+            let lo: Option<u8> = hex_val(s.byte(i + 2u64))
+            if hi is .Some(h) && lo is .Some(l) {
+                out.push_byte(h * 16u8 + l)
+                i += 3u64
+                continue
+            }
+            out.push_byte(b)
+            i += 1u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn extract_query_param(raw_q: str, key: str) -> str {
+    let pairs: Vec<str> = raw_q.split("&")
+    let prefix: str = "${key}="
+    for i in 0u64..pairs.len() {
+        if pairs[i].starts_with(prefix) {
+            return url_decode_query_val(safe_slice(pairs[i], prefix.len(), pairs[i].len()))
+        }
+    }
+    ""
+}
+
 priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let cfg: AppConfig = StateStore.get_config()
     let sync: SyncRecord = StateStore.get_sync()
+    let obs_sync: SyncRecord = StateStore.get_obsidian_sync()
     let tasks: Vec<TaskItem> = load_all_tasks(cfg)
     let lists: Vec<CustomList> = load_all_lists(cfg)
     let events: Vec<CalendarEvent> = load_all_events(cfg)
     let pomo: PomodoroFileData = load_pomodoro_file(cfg)
     let gstatus: GitStatus = inspect_git_status(cfg, sync)
+    let obs_gstatus: GitStatus = inspect_obsidian_git_status(cfg, obs_sync)
+    let gcal_st: GcalSyncStatus = make_gcal_status(cfg, StateStore.get_gcal_status())
     let timer: TimerState = compute_live_timer(StateStore.get_timer(), now_wall_ms())
     let rev: u64 = StateStore.get_revision()
     WorkspaceSnapshot {
-        config: cfg,
+        config: redact_config_secrets(cfg),
         tasks: move tasks,
         lists: move lists,
         events: move events,
@@ -315,8 +403,75 @@ priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, st
         pomodoro_sessions: move pomo.sessions,
         timer: timer,
         git_status: gstatus,
+        obsidian_git_status: obs_gstatus,
+        gcal_status: gcal_st,
         server_date: today_iso_date(),
         revision: rev,
+    }
+}
+
+pub fn perform_obsidian_sync_and_record(custom_msg: str) -> GitActionResponse needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let cfg: AppConfig = StateStore.get_config()
+    if !has_obsidian_repo(cfg) {
+        return GitActionResponse {
+            ok: false,
+            message: "No Obsidian Git repository configured in Settings.",
+            stdout: "",
+            stderr: "",
+            git_status: GitStatus {},
+        }
+    }
+    let obs_cfg: AppConfig = obsidian_git_app_config(cfg)
+    let res: GitCmdResult = git_sync_full(obs_cfg, custom_msg)
+    let msg: str = if res.ok {
+        if res.stdout.is_empty() { "Obsidian vault synced." } else { res.stdout.clone() }
+    } else {
+        if res.stderr.is_empty() { "Obsidian Git sync failed." } else { res.stderr.clone() }
+    }
+    let rec: SyncRecord = SyncRecord {
+        last_sync_at: now_local_stamp(),
+        last_sync_ms: now_wall_ms(),
+        last_sync_ok: res.ok,
+        last_sync_message: msg.clone(),
+    }
+    StateStore.set_obsidian_sync(rec.clone())
+    let gstatus: GitStatus = inspect_obsidian_git_status(cfg, rec)
+    GitActionResponse {
+        ok: res.ok,
+        message: msg,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        git_status: gstatus,
+    }
+}
+
+pub fn perform_gcal_sync_and_record() -> GcalSyncResult needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Clock, http.SseHub } {
+    let cfg: AppConfig = StateStore.get_config()
+    let ledger_path: str = gcal_ledger_path_for(StateStore.get_config_path())
+    let cache: GcalTokenCache = StateStore.get_gcal_token()
+    let (res, next_cache): (GcalSyncResult, GcalTokenCache) = run_gcal_two_way_sync(cfg, ledger_path, cache)
+    StateStore.set_gcal_token(move next_cache)
+    StateStore.set_gcal_status(res.status.clone())
+    if res.ok && (res.pulled_created > 0u64 || res.pulled_updated > 0u64) {
+        publish_vault_changed("gcal_sync")
+    }
+    res
+}
+
+pub fn maybe_gcal_auto_sync_tick() needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.SseHub } {
+    let cfg: AppConfig = StateStore.get_config()
+    if !cfg.gcal_enabled || cfg.gcal_auto_sync_minutes == 0u64 || !gcal_has_credentials(cfg) {
+        return
+    }
+    let st: GcalSyncStatus = StateStore.get_gcal_status()
+    let now_ms: u64 = now_wall_ms()
+    let interval_ms: u64 = cfg.gcal_auto_sync_minutes * 60_000u64
+    if st.last_sync_ms > 0u64 && now_ms >= st.last_sync_ms && (now_ms - st.last_sync_ms) < interval_ms {
+        return
+    }
+    let res: GcalSyncResult = perform_gcal_sync_and_record()
+    if !res.ok {
+        std.sys.Stdio.eprintln("[canopy gcal-sync] warning: ${res.message}")
     }
 }
 
@@ -425,13 +580,25 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Post, "/api/git/init", 64u32)?
     b.add(http.Method.Post, "/api/git/remote", 65u32)?
 
+    // Daily Notes & linked Obsidian Git vault
+    b.add(http.Method.Get, "/api/notes/daily", 80u32)?
+    b.add(http.Method.Get, "/api/notes/daily/{date}", 81u32)?
+    b.add(http.Method.Put, "/api/notes/daily/{date}", 82u32)?
+    b.add(http.Method.Get, "/api/notes/vault", 83u32)?
+    b.add(http.Method.Post, "/api/notes/git/sync", 84u32)?
+    b.add(http.Method.Post, "/api/notes/git/pull", 85u32)?
+
+    // Built-in two-way Google Calendar API v3 sync
+    b.add(http.Method.Get, "/api/gcal/status", 90u32)?
+    b.add(http.Method.Post, "/api/gcal/sync", 91u32)?
+
     // Real-time SSE live-sync stream
     if include_sse {
         b.add_stream(http.Method.Get, "/api/events/stream", 70u32)?
     }
 }
 
-pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
+pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
     if http.unmatched_response(req) is .Some(res) {
         return res
     }
@@ -448,7 +615,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             let snap: WorkspaceSnapshot = build_snapshot()
             http.Response.json(200u16, snap)
         },
-        11u32 => http.Response.json(200u16, cfg),
+        11u32 => http.Response.json(200u16, redact_config_secrets(cfg)),
         12u32 => {
             let body: ConfigUpdateRequest = try { req.json<ConfigUpdateRequest>()? } catch {
                 http.Answered { answer } => return answer,
@@ -457,6 +624,25 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 cfg.repo_path.clone()
             } else {
                 body.repo_path.trim()
+            }
+            let next_secret: str = if body.gcal_clear_credentials {
+                ""
+            } else if !body.gcal_client_secret.trim().is_empty() {
+                body.gcal_client_secret.trim()
+            } else {
+                cfg.gcal_client_secret.clone()
+            }
+            let next_refresh: str = if body.gcal_clear_credentials {
+                ""
+            } else if !body.gcal_refresh_token.trim().is_empty() {
+                body.gcal_refresh_token.trim()
+            } else {
+                cfg.gcal_refresh_token.clone()
+            }
+            let next_sa_path: str = if body.gcal_clear_credentials {
+                ""
+            } else {
+                body.gcal_service_account_path.trim()
             }
             let next_cfg: AppConfig = AppConfig {
                 repo_path: new_repo,
@@ -468,6 +654,18 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                     body.commit_message_prefix.trim()
                 },
                 pull_before_push: body.pull_before_push,
+                obsidian_repo_path: body.obsidian_repo_path.trim(),
+                daily_notes_folder: sanitize_subfolder(body.daily_notes_folder),
+                gcal_enabled: body.gcal_enabled,
+                gcal_auth_mode: if body.gcal_auth_mode.trim() == "oauth2" { "oauth2" } else { "service_account" },
+                gcal_calendar_id: if body.gcal_calendar_id.trim().is_empty() { "primary" } else { body.gcal_calendar_id.trim() },
+                gcal_timezone: if body.gcal_timezone.trim().is_empty() { "America/Edmonton" } else { body.gcal_timezone.trim() },
+                gcal_service_account_path: next_sa_path,
+                gcal_client_id: if body.gcal_clear_credentials { "" } else { body.gcal_client_id.trim() },
+                gcal_client_secret: next_secret,
+                gcal_refresh_token: next_refresh,
+                gcal_auto_sync_minutes: body.gcal_auto_sync_minutes,
+                gcal_include_weekly: body.gcal_include_weekly,
             }
 
             let mk_res: Result<(), std.sys.IoError> = try ensure_vault_dirs(next_cfg)
@@ -492,6 +690,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 return io_err_response(e)
             }
             StateStore.set_config(move next_cfg)
+            StateStore.set_gcal_token(GcalTokenCache {})
             publish_vault_changed("config_updated")
             let snap: WorkspaceSnapshot = build_snapshot()
             http.Response.json(200u16, snap)
@@ -842,11 +1041,112 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 git_status: gstatus,
             })
         },
+        // Daily Notes & linked Obsidian Git vault
+        80u32 => {
+            let idx: DailyNotesIndex = DailyNotesIndex {
+                using_obsidian_repo: has_obsidian_repo(cfg),
+                repo_path: notes_repo_root(cfg),
+                daily_notes_folder: daily_notes_folder_clean(cfg),
+                notes: list_daily_notes(cfg),
+                git_status: inspect_obsidian_git_status(cfg, StateStore.get_obsidian_sync()),
+            }
+            http.Response.json(200u16, idx)
+        },
+        81u32 => {
+            let date: str = req.param(0u64) ?? ""
+            try {
+                let note: DailyNote = load_daily_note(cfg, date)?
+                http.Response.json(200u16, note)
+            } catch {
+                std.Malformed { .. } => http.Response.error_json(400u16, "bad_date", "Invalid date format (expected YYYY-MM-DD)"),
+            }
+        },
+        82u32 => {
+            let date: str = req.param(0u64) ?? ""
+            let body: DailyNoteSaveRequest = try { req.json<DailyNoteSaveRequest>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            try {
+                let saved: DailyNote = save_daily_note(cfg, date, body.content)?
+                publish_vault_changed("daily_note_saved")
+                http.Response.json(200u16, saved)
+            } catch {
+                std.Malformed { .. } => http.Response.error_json(400u16, "bad_date", "Invalid date format (expected YYYY-MM-DD)"),
+                std.sys.IoError { .. } => http.Response.error_json(500u16, "io_error", "Failed to save daily note"),
+            }
+        },
+        83u32 => {
+            let raw_q: str = std.text.from_utf8_lossy(req.query())
+            let rel: str = extract_query_param(raw_q, "path")
+            let preview: ObsidianNotePreview = load_obsidian_note_preview(cfg, rel)
+            let code: u16 = if preview.exists { 200u16 } else { 404u16 }
+            http.Response.json(code, preview)
+        },
+        84u32 => {
+            let msg: str = ""
+            if req.body_bytes().len() > 0u64 {
+                let parsed: Result<GitSyncRequest, http.Answered> = try req.json<GitSyncRequest>()
+                if parsed is .Ok(body) {
+                    msg = body.message
+                }
+            }
+            let resp: GitActionResponse = perform_obsidian_sync_and_record(msg)
+            publish_vault_changed("obsidian_git_sync")
+            let code: u16 = if resp.ok { 200u16 } else { 409u16 }
+            http.Response.json(code, resp)
+        },
+        85u32 => {
+            if !has_obsidian_repo(cfg) {
+                return http.Response.json(400u16, GitActionResponse {
+                    ok: false,
+                    message: "No Obsidian Git repository configured in Settings.",
+                    stdout: "",
+                    stderr: "",
+                    git_status: GitStatus {},
+                })
+            }
+            let obs_cfg: AppConfig = obsidian_git_app_config(cfg)
+            let res: GitCmdResult = git_pull(obs_cfg)
+            let msg: str = if res.ok {
+                if res.stdout.is_empty() { "Obsidian vault up to date." } else { res.stdout.clone() }
+            } else {
+                if res.stderr.is_empty() { "Obsidian Git pull failed." } else { res.stderr.clone() }
+            }
+            let rec: SyncRecord = SyncRecord {
+                last_sync_at: now_local_stamp(),
+                last_sync_ms: now_wall_ms(),
+                last_sync_ok: res.ok,
+                last_sync_message: msg.clone(),
+            }
+            StateStore.set_obsidian_sync(rec.clone())
+            let gstatus: GitStatus = inspect_obsidian_git_status(cfg, rec)
+            publish_vault_changed("obsidian_git_pull")
+            let code: u16 = if res.ok { 200u16 } else { 409u16 }
+            http.Response.json(code, GitActionResponse {
+                ok: res.ok,
+                message: msg,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                git_status: gstatus,
+            })
+        },
+
+        // Built-in two-way Google Calendar API v3 sync
+        90u32 => {
+            let st: GcalSyncStatus = make_gcal_status(cfg, StateStore.get_gcal_status())
+            http.Response.json(200u16, st)
+        },
+        91u32 => {
+            let res: GcalSyncResult = perform_gcal_sync_and_record()
+            let code: u16 = if res.ok { 200u16 } else { 400u16 }
+            http.Response.json(code, res)
+        },
+
         _ => http.Response.error_json(404u16, "not_found", "Unknown route"),
     }
 }
 
-pub layer TasksHttpApp: http.App needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
+pub layer TasksHttpApp: http.App needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_canopy_routes(mut b, false)?
     }
@@ -856,7 +1156,7 @@ pub layer TasksHttpApp: http.App needs { StateStore, std.sys.Fs, std.sys.Process
     }
 }
 
-pub layer CanopyExchange: http.Exchange needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
+pub layer CanopyExchange: http.Exchange needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_canopy_routes(mut b, true)?
     }

@@ -14,7 +14,7 @@
   </script>
   <title>Calendar — Canopy</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=3">
+  <link rel="stylesheet" href="/styles.css?v=6">
 </head>
 <body>
   <a href="#page-main" class="skip-link visually-hidden">Skip to content</a>
@@ -56,6 +56,12 @@
                 <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 <span class="nav-label">Tasks</span>
                 <span class="nav-meta" id="count-tasks">0</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-nav="notes">
+                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M6.5 4.5h8l3.5 3.5v11.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19.5v-13.5A1.5 1.5 0 0 1 6.5 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14.5 4.5v3.5H18M8.5 12h7M8.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <span class="nav-label">Notes</span>
               </button>
             </li>
             <li>
@@ -149,6 +155,7 @@
                 </button>
               </div>
               <span class="cal-month-title" id="cal-period-label">December 2026</span>
+              <button type="button" class="quiet-btn" id="cal-gcal-sync" hidden>Sync Google</button>
             </div>
           </div>
 
@@ -162,6 +169,7 @@
                   <p class="day-pane-sub" id="day-pane-sub"></p>
                 </div>
                 <div class="day-pane-actions">
+                  <button type="button" class="quiet-btn" id="day-open-note">Daily note</button>
                   <button type="button" class="quiet-btn" id="day-add-event">+ Event</button>
                 </div>
               </div>
@@ -200,6 +208,7 @@
                   <p class="day-pane-sub" id="weekly-day-pane-sub"></p>
                 </div>
                 <div class="day-pane-actions">
+                  <button type="button" class="quiet-btn" id="weekly-open-note">Daily note</button>
                   <button type="button" class="quiet-btn" id="weekly-add-event">+ Weekly</button>
                 </div>
               </div>
@@ -389,6 +398,92 @@
                 </form>
               </details>
             </div>
+          </div>
+        </section>
+
+        <!-- View: Daily Notes (Linked Obsidian Git Vault) -->
+        <section id="view-notes" class="view-section" hidden>
+          <div class="page-head">
+            <div class="tasks-head-left">
+              <h1 id="notes-heading" tabindex="-1">Daily notes</h1>
+              <span class="page-path" id="notes-repo-badge">Daily/</span>
+            </div>
+            <div class="cal-controls">
+              <div class="cal-nav-arrows">
+                <button type="button" class="icon-btn" id="notes-prev-day" aria-label="Previous day">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button type="button" class="quiet-btn" id="notes-today">Today</button>
+                <button type="button" class="icon-btn" id="notes-next-day" aria-label="Next day">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+              <label for="notes-date-picker" class="visually-hidden">Note date</label>
+              <input type="date" id="notes-date-picker" class="quiet-input notes-date-input">
+            </div>
+          </div>
+
+          <div class="notes-split">
+            <div class="notes-main-card">
+              <div class="notes-toolbar">
+                <div class="notes-tablist" role="tablist" aria-label="Note view mode">
+                  <button type="button" role="tab" id="tab-note-write" class="notes-tab" aria-selected="true" data-note-tab="write">Write</button>
+                  <button type="button" role="tab" id="tab-note-preview" class="notes-tab" aria-selected="false" data-note-tab="preview">Preview</button>
+                </div>
+                <div class="notes-toolbar-actions">
+                  <span class="notes-save-status" id="notes-save-status">Saved</span>
+                  <button type="button" class="quiet-btn" id="btn-note-insert-schedule">Insert schedule</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-note-save">Save</button>
+                </div>
+              </div>
+
+              <div role="tabpanel" id="panel-note-write" aria-labelledby="tab-note-write">
+                <div class="note-panel-inner">
+                  <label for="daily-note-editor" class="visually-hidden">Daily note Markdown</label>
+                  <textarea id="daily-note-editor" class="note-editor" placeholder="Write your daily note... Use [[Note Name]] to link to notes in your Obsidian vault."></textarea>
+                </div>
+              </div>
+
+              <div role="tabpanel" id="panel-note-preview" aria-labelledby="tab-note-preview" hidden="until-found">
+                <div class="note-panel-inner">
+                  <div id="daily-note-preview" class="note-preview"></div>
+                </div>
+              </div>
+            </div>
+
+            <aside class="notes-rail" aria-label="Daily note context">
+              <section class="notes-rail-card">
+                <div class="notes-rail-head">
+                  <h2 class="notes-rail-title">Obsidian Git</h2>
+                  <div class="notes-rail-btns">
+                    <button type="button" class="quiet-btn" id="btn-obs-pull">Pull</button>
+                    <button type="button" class="quiet-btn" id="btn-obs-sync">Sync</button>
+                  </div>
+                </div>
+                <div class="notes-rail-meta" id="notes-obs-git-summary">Not linked to a separate Obsidian repo yet.</div>
+              </section>
+
+              <section class="notes-rail-card">
+                <div class="notes-rail-head">
+                  <h2 class="notes-rail-title">Schedule for day</h2>
+                </div>
+                <div id="notes-day-schedule" class="notes-rail-list"></div>
+              </section>
+
+              <section class="notes-rail-card">
+                <div class="notes-rail-head">
+                  <h2 class="notes-rail-title">Links &amp; backlinks</h2>
+                </div>
+                <div id="notes-links-list" class="notes-rail-list"></div>
+              </section>
+
+              <section class="notes-rail-card">
+                <div class="notes-rail-head">
+                  <h2 class="notes-rail-title">Recent daily notes</h2>
+                </div>
+                <div id="notes-recent-list" class="notes-rail-list"></div>
+              </section>
+            </aside>
           </div>
         </section>
       </main>
@@ -687,6 +782,27 @@
     </div>
   </dialog>
 
+  <!-- Obsidian Linked Note Reader Modal -->
+  <dialog id="note-preview-dialog" class="modal modal-wide" closedby="any" aria-labelledby="note-preview-dialog-title">
+    <div class="modal-head">
+      <div>
+        <h1 id="note-preview-dialog-title">Linked note</h1>
+        <p class="hint" id="note-preview-dialog-path"></p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="note-preview-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="modal-form">
+      <div id="note-preview-dialog-body" class="note-preview note-preview-modal-body"></div>
+      <div class="modal-foot">
+        <div class="modal-foot-right">
+          <button type="button" class="btn btn-secondary btn-sm" data-close-dialog="note-preview-dialog" autofocus>Close</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Settings & Git Sync Modal -->
   <dialog id="settings-dialog" class="modal modal-wide" closedby="any" aria-labelledby="settings-dialog-title">
     <div class="modal-head">
@@ -738,6 +854,87 @@
 
           <div class="inline-actions">
             <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-init-git">Initialize Git</button>
+          </div>
+        </fieldset>
+
+        <fieldset class="settings-box">
+          <legend>Daily notes (Obsidian Git repo)</legend>
+          <div class="field">
+            <label for="cfg-obsidian-repo-path">Obsidian Git repository path</label>
+            <span id="cfg-obs-repo-hint" class="hint">Link a separate Obsidian Git repo so daily notes and [[wikilinks]] live with your main Obsidian vault. Leave blank to store daily notes in Canopy's vault.</span>
+            <input type="text" id="cfg-obsidian-repo-path" name="obsidian_repo_path" aria-describedby="cfg-obs-repo-hint" placeholder="/path/to/Obsidian-Git" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="cfg-daily-notes-folder">Daily notes subfolder</label>
+            <span id="cfg-obs-folder-hint" class="hint">Subfolder inside the Obsidian repo (for example, Daily for Daily/YYYY-MM-DD.md).</span>
+            <input type="text" id="cfg-daily-notes-folder" name="daily_notes_folder" aria-describedby="cfg-obs-folder-hint" value="Daily" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+        </fieldset>
+
+        <fieldset class="settings-box">
+          <legend>Google Calendar two-way sync (built-in)</legend>
+          <label class="check-row">
+            <input type="checkbox" id="cfg-gcal-enabled" name="gcal_enabled">
+            Enable built-in Google Calendar API v3 sync
+          </label>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="cfg-gcal-auth-mode">Auth mode</label>
+              <select id="cfg-gcal-auth-mode" name="gcal_auth_mode">
+                <option value="service_account">Service Account JSON</option>
+                <option value="oauth2">OAuth2 Refresh Token</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfg-gcal-calendar-id">Calendar ID</label>
+              <input type="text" id="cfg-gcal-calendar-id" name="gcal_calendar_id" value="primary" placeholder="primary or you@gmail.com" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="cfg-gcal-timezone">Timezone (IANA)</label>
+              <input type="text" id="cfg-gcal-timezone" name="gcal_timezone" value="America/Edmonton" placeholder="America/Edmonton" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="cfg-gcal-auto-sync">Auto-sync every (minutes)</label>
+              <input type="number" id="cfg-gcal-auto-sync" name="gcal_auto_sync_minutes" min="0" max="1440" value="0">
+            </div>
+          </div>
+
+          <div id="gcal-sa-fields" class="field">
+            <label for="cfg-gcal-sa-path">Service Account JSON file path</label>
+            <span id="cfg-gcal-sa-hint" class="hint">Share your Google Calendar with the service account email ("Make changes to events"), then enter the local path to its JSON key.</span>
+            <input type="text" id="cfg-gcal-sa-path" name="gcal_service_account_path" aria-describedby="cfg-gcal-sa-hint" placeholder="/path/to/service-account.json" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+
+          <div id="gcal-oauth-fields" class="settings-subgrid" hidden>
+            <div class="field">
+              <label for="cfg-gcal-client-id">OAuth2 Client ID</label>
+              <input type="text" id="cfg-gcal-client-id" name="gcal_client_id" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+            <div class="field-grid-2">
+              <div class="field">
+                <label for="cfg-gcal-client-secret">Client Secret</label>
+                <input type="password" id="cfg-gcal-client-secret" name="gcal_client_secret" placeholder="Leave blank to keep saved" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="cfg-gcal-refresh-token">Refresh Token</label>
+                <input type="password" id="cfg-gcal-refresh-token" name="gcal_refresh_token" placeholder="Leave blank to keep saved" autocomplete="off">
+              </div>
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="cfg-gcal-include-weekly" name="gcal_include_weekly">
+            Also sync Weekly-only classes to Google Calendar
+          </label>
+
+          <div class="status-summary" id="settings-gcal-summary">Not configured.</div>
+
+          <div class="inline-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-gcal-sync-now">Sync Google Calendar now</button>
             <button type="submit" class="btn btn-primary btn-sm">Save settings</button>
           </div>
         </fieldset>
@@ -788,6 +985,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app.js?v=5"></script>
+  <script type="module" src="/app.js?v=6"></script>
 </body>
 </html>

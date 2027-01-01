@@ -134,11 +134,19 @@ const state = {
   editingListItemId: '',
   pendingDeleteListId: '',
   syncing: false,
+  obsSyncing: false,
+  gcalSyncing: false,
   sidebarCollapsed: false,
   liveConnected: false,
   liveSource: null,
   liveRefreshTimer: null,
   lastRevision: 0,
+  noteDate: todayPlainIso(),
+  noteTab: 'write',
+  currentNote: null,
+  notesIndex: null,
+  noteDirty: false,
+  noteSaveTimer: null,
 
   pomo: {
     mode: 'focus',
@@ -465,14 +473,24 @@ function renderAll() {
   const isCalendar = state.activeView === 'calendar';
   const isWeekly = state.activeView === 'weekly';
   const isTasks = state.activeView === 'tasks';
+  const isNotes = state.activeView === 'notes';
   const isTimer = state.activeView === 'timer';
   const isList = state.activeView.startsWith('list:');
 
   document.getElementById('view-calendar').hidden = !isCalendar;
   document.getElementById('view-weekly').hidden = !isWeekly;
   document.getElementById('view-tasks').hidden = !isTasks;
+  document.getElementById('view-notes').hidden = !isNotes;
   document.getElementById('view-list').hidden = !isList;
   document.getElementById('view-timer').hidden = !isTimer;
+
+  const calGcalBtn = document.getElementById('cal-gcal-sync');
+  if (calGcalBtn) {
+    const gcal = state.snapshot.gcal_status || {};
+    calGcalBtn.hidden = !gcal.enabled;
+    calGcalBtn.disabled = state.gcalSyncing;
+    calGcalBtn.textContent = state.gcalSyncing ? 'Syncing Google...' : 'Sync Google';
+  }
 
   if (isCalendar) {
     renderCalendar();
@@ -482,6 +500,9 @@ function renderAll() {
     renderDayPane('weekly');
   } else if (isTasks) {
     renderTasksView();
+  } else if (isNotes) {
+    renderNotesView();
+    if (!state.noteDirty) loadDailyNoteView(state.noteDate, { silent: true });
   } else if (isList) {
     renderCustomListView();
   } else if (isTimer) {
@@ -584,6 +605,7 @@ function renderDrawerContents() {
     { key: 'calendar', label: 'Calendar' },
     { key: 'weekly', label: 'Weekly' },
     { key: 'tasks', label: 'Tasks', count: activeCount },
+    { key: 'notes', label: 'Notes' },
     { key: 'timer', label: 'Timer' },
   ];
   for (const item of primaryItems) {
@@ -693,6 +715,9 @@ function renderTopbar() {
     title = 'Tasks';
     addBtn.textContent = 'New task';
     addBtn.hidden = false;
+  } else if (state.activeView === 'notes') {
+    title = `Notes / ${state.noteDate}`;
+    addBtn.hidden = true;
   } else if (state.activeView === 'timer') {
     title = 'Timer';
     addBtn.hidden = true;
@@ -1918,9 +1943,16 @@ async function performDeleteList(id) {
   }
 }
 
+function updateGcalAuthVisibility() {
+  const mode = document.getElementById('cfg-gcal-auth-mode').value;
+  document.getElementById('gcal-sa-fields').hidden = mode === 'oauth2';
+  document.getElementById('gcal-oauth-fields').hidden = mode !== 'oauth2';
+}
+
 function populateSettingsModal() {
   const cfg = state.snapshot.config;
   const gs = state.snapshot.git_status;
+  const gcal = state.snapshot.gcal_status || {};
 
   document.getElementById('cfg-repo-path').value = cfg.repo_path || '';
   document.getElementById('cfg-subfolder').value = cfg.subfolder || '';
@@ -1928,6 +1960,36 @@ function populateSettingsModal() {
   document.getElementById('cfg-remote-url').value = gs.remote_url || '';
   document.getElementById('cfg-commit-prefix').value = cfg.commit_message_prefix || 'vault backup';
   document.getElementById('cfg-pull-before-push').checked = Boolean(cfg.pull_before_push);
+
+  // Daily notes (linked Obsidian Git repo)
+  document.getElementById('cfg-obsidian-repo-path').value = cfg.obsidian_repo_path || '';
+  document.getElementById('cfg-daily-notes-folder').value = cfg.daily_notes_folder || 'Daily';
+
+  // Built-in Google Calendar two-way sync
+  document.getElementById('cfg-gcal-enabled').checked = Boolean(cfg.gcal_enabled);
+  document.getElementById('cfg-gcal-auth-mode').value = cfg.gcal_auth_mode === 'oauth2' ? 'oauth2' : 'service_account';
+  document.getElementById('cfg-gcal-calendar-id').value = cfg.gcal_calendar_id || 'primary';
+  document.getElementById('cfg-gcal-timezone').value = cfg.gcal_timezone || 'America/Edmonton';
+  document.getElementById('cfg-gcal-auto-sync').value = String(cfg.gcal_auto_sync_minutes ?? 0);
+  document.getElementById('cfg-gcal-sa-path').value = cfg.gcal_service_account_path || '';
+  document.getElementById('cfg-gcal-client-id').value = cfg.gcal_client_id || '';
+  document.getElementById('cfg-gcal-client-secret').value = '';
+  document.getElementById('cfg-gcal-refresh-token').value = '';
+  document.getElementById('cfg-gcal-client-secret').placeholder = gcal.has_credentials ? 'Saved — leave blank to keep' : 'Enter client secret';
+  document.getElementById('cfg-gcal-refresh-token').placeholder = gcal.has_credentials ? 'Saved — leave blank to keep' : 'Enter refresh token';
+  document.getElementById('cfg-gcal-include-weekly').checked = Boolean(cfg.gcal_include_weekly);
+  updateGcalAuthVisibility();
+
+  const gcalSummary = document.getElementById('settings-gcal-summary');
+  gcalSummary.innerHTML = [
+    `<strong>Status:</strong> ${gcal.enabled ? (gcal.has_credentials ? 'Enabled & credentials set' : 'Enabled (credentials missing)') : 'Disabled'}`,
+    `<strong>Calendar:</strong> ${escapeHtml(gcal.calendar_id || 'primary')} (${escapeHtml(gcal.timezone || 'America/Edmonton')})`,
+    `<strong>Last sync:</strong> ${escapeHtml(gcal.last_sync_at || 'Never')} — ${escapeHtml(gcal.last_sync_message || 'Not synced yet')}`,
+  ].join('<br>');
+
+  const gcalSyncBtn = document.getElementById('btn-gcal-sync-now');
+  gcalSyncBtn.disabled = state.gcalSyncing;
+  gcalSyncBtn.textContent = state.gcalSyncing ? 'Syncing Google Calendar...' : 'Sync Google Calendar now';
 
   document.getElementById('settings-git-summary').innerHTML = [
     `<strong>Branch:</strong> ${gs.is_git_repo ? escapeHtml(gs.branch || 'main') : 'Not initialized'}`,
@@ -1969,6 +2031,400 @@ function populateSettingsModal() {
 function openSettingsDialog() {
   populateSettingsModal();
   document.getElementById('settings-dialog').showModal();
+}
+
+// =========================================================================
+// Daily Notes View (Linked Obsidian Git Vault + Wikilinks & Backlinks)
+// =========================================================================
+
+function setNoteTab(tab) {
+  state.noteTab = tab === 'preview' ? 'preview' : 'write';
+  const writeBtn = document.getElementById('tab-note-write');
+  const prevBtn = document.getElementById('tab-note-preview');
+  const writePanel = document.getElementById('panel-note-write');
+  const prevPanel = document.getElementById('panel-note-preview');
+
+  const isWrite = state.noteTab === 'write';
+  writeBtn.setAttribute('aria-selected', String(isWrite));
+  prevBtn.setAttribute('aria-selected', String(!isWrite));
+  if (isWrite) {
+    writePanel.removeAttribute('hidden');
+    prevPanel.setAttribute('hidden', 'until-found');
+  } else {
+    prevPanel.removeAttribute('hidden');
+    writePanel.setAttribute('hidden', 'until-found');
+    renderNotePreviewInto(
+      document.getElementById('daily-note-preview'),
+      document.getElementById('daily-note-editor').value,
+      state.currentNote?.wikilinks || [],
+    );
+  }
+}
+
+function appendInlineMarkdown(parent, text, linkMap) {
+  const tokenRe = /(\[\[[^\]\n]+\]\]|\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > last) {
+      parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith('[[')) {
+      const inner = tok.slice(2, -2).trim();
+      const [rawTarget, rawAlias] = inner.split('|');
+      const fileTarget = (rawTarget || '').split('#')[0].trim();
+      const label = (rawAlias || rawTarget || '').trim();
+      const resolved = linkMap.get(fileTarget.toLowerCase());
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `wikilink-btn${resolved && resolved.exists ? '' : ' is-missing'}`;
+      btn.textContent = label || fileTarget;
+      btn.addEventListener('click', () => {
+        if (resolved && resolved.exists && resolved.rel_path) {
+          openObsidianNotePreview(resolved.rel_path);
+        } else if (/^\d{4}-\d{2}-\d{2}$/.test(fileTarget)) {
+          openDailyNoteForDate(fileTarget);
+        } else {
+          showToast(`Note "${fileTarget}" not found in vault.`);
+        }
+      });
+      parent.appendChild(btn);
+    } else if (tok.startsWith('**')) {
+      const strong = document.createElement('strong');
+      strong.textContent = tok.slice(2, -2);
+      parent.appendChild(strong);
+    } else if (tok.startsWith('`')) {
+      const code = document.createElement('code');
+      code.textContent = tok.slice(1, -1);
+      parent.appendChild(code);
+    } else if (tok.startsWith('*')) {
+      const em = document.createElement('em');
+      em.textContent = tok.slice(1, -1);
+      parent.appendChild(em);
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+}
+
+function renderNotePreviewInto(container, markdown, wikilinks = []) {
+  container.innerHTML = '';
+  const linkMap = new Map();
+  for (const l of wikilinks) {
+    linkMap.set((l.target || '').toLowerCase(), l);
+  }
+  const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n');
+  let listEl = null;
+
+  const flushList = () => {
+    if (listEl) {
+      container.appendChild(listEl);
+      listEl = null;
+    }
+  };
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      flushList();
+      continue;
+    }
+    if (trimmed.startsWith('### ')) {
+      flushList();
+      const h = document.createElement('h3');
+      appendInlineMarkdown(h, trimmed.slice(4), linkMap);
+      container.appendChild(h);
+    } else if (trimmed.startsWith('## ')) {
+      flushList();
+      const h = document.createElement('h2');
+      appendInlineMarkdown(h, trimmed.slice(3), linkMap);
+      container.appendChild(h);
+    } else if (trimmed.startsWith('# ')) {
+      flushList();
+      const h = document.createElement('h1');
+      appendInlineMarkdown(h, trimmed.slice(2), linkMap);
+      container.appendChild(h);
+    } else if (trimmed.startsWith('> ')) {
+      flushList();
+      const bq = document.createElement('blockquote');
+      appendInlineMarkdown(bq, trimmed.slice(2), linkMap);
+      container.appendChild(bq);
+    } else if (/^[-*]\s+/.test(trimmed)) {
+      if (!listEl) listEl = document.createElement('ul');
+      const li = document.createElement('li');
+      const body = trimmed.replace(/^[-*]\s+/, '');
+      if (/^\[[ xX]\]\s+/.test(body)) {
+        const done = body[1].toLowerCase() === 'x';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = done;
+        cb.disabled = true;
+        cb.style.marginInlineEnd = '6px';
+        li.appendChild(cb);
+        appendInlineMarkdown(li, body.slice(4), linkMap);
+      } else {
+        appendInlineMarkdown(li, body, linkMap);
+      }
+      listEl.appendChild(li);
+    } else {
+      flushList();
+      const p = document.createElement('p');
+      appendInlineMarkdown(p, trimmed, linkMap);
+      container.appendChild(p);
+    }
+  }
+  flushList();
+
+  if (container.childNodes.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-note';
+    empty.textContent = 'Empty note. Switch to Write to start typing.';
+    container.appendChild(empty);
+  }
+}
+
+async function openObsidianNotePreview(relPath) {
+  try {
+    const note = await api(`/api/notes/vault?path=${encodeURIComponent(relPath)}`);
+    document.getElementById('note-preview-dialog-title').textContent = note.title || relPath;
+    document.getElementById('note-preview-dialog-path').textContent = note.rel_path || relPath;
+    renderNotePreviewInto(document.getElementById('note-preview-dialog-body'), note.content || '', []);
+    document.getElementById('note-preview-dialog').showModal();
+  } catch (err) {
+    showToast(`Could not open note: ${err.message}`, true);
+  }
+}
+
+async function loadDailyNoteView(iso, opts = {}) {
+  state.noteDate = iso || todayPlainIso();
+  document.getElementById('notes-date-picker').value = state.noteDate;
+  if (state.activeView === 'notes') renderTopbar();
+
+  try {
+    const [note, index] = await Promise.all([
+      api(`/api/notes/daily/${encodeURIComponent(state.noteDate)}`),
+      api('/api/notes/daily'),
+    ]);
+    state.currentNote = note;
+    state.notesIndex = index;
+    const editor = document.getElementById('daily-note-editor');
+    if (!opts.silent || !state.noteDirty) {
+      editor.value = note.content || `# ${state.noteDate}\n\n`;
+      state.noteDirty = false;
+      document.getElementById('notes-save-status').textContent = note.exists ? 'Saved' : 'New note';
+    }
+    renderNotesView();
+  } catch (err) {
+    if (!opts.silent) showToast(`Could not load daily note: ${err.message}`, true);
+  }
+}
+
+async function saveCurrentDailyNote({ silent = false } = {}) {
+  if (state.noteSaveTimer) {
+    clearTimeout(state.noteSaveTimer);
+    state.noteSaveTimer = null;
+  }
+  const content = document.getElementById('daily-note-editor').value;
+  document.getElementById('notes-save-status').textContent = 'Saving...';
+  try {
+    const saved = await api(`/api/notes/daily/${encodeURIComponent(state.noteDate)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+    state.currentNote = saved;
+    state.noteDirty = false;
+    document.getElementById('notes-save-status').textContent = 'Saved';
+    state.notesIndex = await api('/api/notes/daily');
+    renderNotesView();
+    if (!silent) showToast(`Saved ${saved.rel_path}.`);
+  } catch (err) {
+    document.getElementById('notes-save-status').textContent = 'Save failed';
+    showToast(err.message, true);
+  }
+}
+
+function renderNotesView() {
+  const iso = state.noteDate || todayPlainIso();
+  document.getElementById('notes-date-picker').value = iso;
+  const note = state.currentNote;
+  const idx = state.notesIndex;
+
+  const badge = document.getElementById('notes-repo-badge');
+  if (note) {
+    badge.textContent = `${note.repo_name} / ${note.rel_path}`;
+  } else {
+    badge.textContent = `${iso}.md`;
+  }
+
+  if (state.noteTab === 'preview') {
+    renderNotePreviewInto(
+      document.getElementById('daily-note-preview'),
+      document.getElementById('daily-note-editor').value,
+      note?.wikilinks || [],
+    );
+  }
+
+  // Obsidian Git card
+  const obsSummary = document.getElementById('notes-obs-git-summary');
+  const pullBtn = document.getElementById('btn-obs-pull');
+  const syncBtn = document.getElementById('btn-obs-sync');
+  const obsGs = idx?.git_status || state.snapshot?.obsidian_git_status || {};
+  const usingObs = Boolean(idx?.using_obsidian_repo || note?.using_obsidian_repo || state.snapshot?.config?.obsidian_repo_path);
+
+  pullBtn.hidden = !usingObs;
+  syncBtn.hidden = !usingObs;
+  pullBtn.disabled = state.obsSyncing;
+  syncBtn.disabled = state.obsSyncing;
+  syncBtn.textContent = state.obsSyncing ? 'Syncing...' : 'Sync';
+
+  if (!usingObs) {
+    obsSummary.textContent = 'Storing daily notes in Canopy vault. Open Settings to link your Obsidian Git repository.';
+  } else if (!obsGs.is_git_repo) {
+    obsSummary.textContent = `Path "${state.snapshot?.config?.obsidian_repo_path || ''}" is not a Git repository.`;
+  } else {
+    const stateTxt = obsGs.dirty_count > 0 ? `${obsGs.dirty_count} changed` : 'Clean';
+    obsSummary.textContent = `${obsGs.branch || 'main'} · ${stateTxt}${obsGs.last_sync_at ? ` · Last sync ${obsGs.last_sync_at}` : ''}`;
+  }
+
+  // Day's Canopy schedule (read-only context)
+  const schedHost = document.getElementById('notes-day-schedule');
+  schedHost.innerHTML = '';
+  const { events } = getItemsForDate(iso, { includeWeekly: true });
+  if (events.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'notes-rail-meta';
+    p.textContent = 'No Canopy events on this day.';
+    schedHost.appendChild(p);
+  } else {
+    for (const ev of events) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'notes-rail-row';
+      const t = document.createElement('span');
+      t.textContent = ev.title;
+      const sub = document.createElement('span');
+      sub.className = 'notes-rail-row-sub';
+      sub.textContent = ev.all_day ? 'All day' : (ev.start_time ? (ev.end_time ? `${ev.start_time} - ${ev.end_time}` : ev.start_time) : '');
+      btn.append(t, sub);
+      btn.addEventListener('click', () => openEventDialog(ev));
+      schedHost.appendChild(btn);
+    }
+  }
+
+  // Outgoing wikilinks + incoming backlinks
+  const linksHost = document.getElementById('notes-links-list');
+  linksHost.innerHTML = '';
+  const wikilinks = note?.wikilinks || [];
+  const backlinks = note?.backlinks || [];
+  if (wikilinks.length === 0 && backlinks.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'notes-rail-meta';
+    p.textContent = 'No [[wikilinks]] or backlinks yet.';
+    linksHost.appendChild(p);
+  } else {
+    for (const l of wikilinks) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'notes-rail-row';
+      const t = document.createElement('span');
+      t.textContent = `[[${l.alias || l.target}]]`;
+      const sub = document.createElement('span');
+      sub.className = 'notes-rail-row-sub';
+      sub.textContent = l.exists ? l.rel_path : 'Not found in vault';
+      btn.append(t, sub);
+      btn.addEventListener('click', () => {
+        if (l.exists && l.rel_path) openObsidianNotePreview(l.rel_path);
+        else showToast(`"${l.target}" does not exist yet in the vault.`);
+      });
+      linksHost.appendChild(btn);
+    }
+    for (const b of backlinks) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'notes-rail-row';
+      const t = document.createElement('span');
+      t.textContent = `Backlink: ${b.title}`;
+      const sub = document.createElement('span');
+      sub.className = 'notes-rail-row-sub';
+      sub.textContent = b.snippet || b.rel_path;
+      btn.append(t, sub);
+      btn.addEventListener('click', () => openObsidianNotePreview(b.rel_path));
+      linksHost.appendChild(btn);
+    }
+  }
+
+  // Recent daily notes
+  const recentHost = document.getElementById('notes-recent-list');
+  recentHost.innerHTML = '';
+  const recent = idx?.notes || [];
+  if (recent.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'notes-rail-meta';
+    p.textContent = 'No saved daily notes yet.';
+    recentHost.appendChild(p);
+  } else {
+    for (const item of recent.slice(0, 12)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `notes-rail-row${item.date === iso ? ' is-active' : ''}`;
+      const t = document.createElement('span');
+      t.textContent = `${item.date} (${item.word_count}w)`;
+      const sub = document.createElement('span');
+      sub.className = 'notes-rail-row-sub';
+      sub.textContent = item.excerpt || item.rel_path;
+      btn.append(t, sub);
+      btn.addEventListener('click', () => openDailyNoteForDate(item.date));
+      recentHost.appendChild(btn);
+    }
+  }
+}
+
+function openDailyNoteForDate(iso) {
+  state.noteDate = iso || todayPlainIso();
+  state.noteDirty = false;
+  setActiveView('notes');
+  loadDailyNoteView(state.noteDate);
+}
+
+async function runObsidianGitAction(endpoint, label) {
+  if (state.obsSyncing) return;
+  state.obsSyncing = true;
+  renderNotesView();
+  try {
+    const res = await api(endpoint, { method: 'POST', body: '{}' });
+    showToast(res.message || `Obsidian ${label} complete.`);
+    await loadDailyNoteView(state.noteDate, { silent: true });
+    await refreshState();
+  } catch (err) {
+    showToast(`Obsidian ${label}: ${err.message}`, true);
+  } finally {
+    state.obsSyncing = false;
+    renderNotesView();
+  }
+}
+
+async function runGcalSyncNow() {
+  if (state.gcalSyncing) return;
+  state.gcalSyncing = true;
+  renderAll();
+  if (document.getElementById('settings-dialog').open) populateSettingsModal();
+  try {
+    const res = await api('/api/gcal/sync', { method: 'POST', body: '{}' });
+    showToast(res.message || 'Google Calendar synced.');
+    await refreshState();
+    if (document.getElementById('settings-dialog').open) populateSettingsModal();
+  } catch (err) {
+    showToast(`Google Calendar sync: ${err.message}`, true);
+    await refreshState();
+    if (document.getElementById('settings-dialog').open) populateSettingsModal();
+  } finally {
+    state.gcalSyncing = false;
+    renderAll();
+    if (document.getElementById('settings-dialog').open) populateSettingsModal();
+  }
 }
 
 // =========================================================================
@@ -2027,6 +2483,8 @@ function bindEvents() {
     state.calCursor = addMonthsIso(state.calCursor, 1);
     renderCalendar();
   });
+  document.getElementById('cal-gcal-sync').addEventListener('click', runGcalSyncNow);
+  document.getElementById('day-open-note').addEventListener('click', () => openDailyNoteForDate(state.selectedDate));
   document.getElementById('day-add-event').addEventListener('click', () => openEventDialog(null, state.selectedDate, 'main'));
 
   // Weekly controls
@@ -2045,7 +2503,58 @@ function bindEvents() {
     state.weeklyCursor = addDaysIso(state.weeklyCursor, 7);
     renderWeekly();
   });
+  document.getElementById('weekly-open-note').addEventListener('click', () => openDailyNoteForDate(state.selectedDate));
   document.getElementById('weekly-add-event').addEventListener('click', () => openEventDialog(null, state.selectedDate, 'weekly'));
+
+  // Daily Notes controls
+  document.getElementById('notes-prev-day').addEventListener('click', () => openDailyNoteForDate(addDaysIso(state.noteDate, -1)));
+  document.getElementById('notes-today').addEventListener('click', () => openDailyNoteForDate(todayPlainIso()));
+  document.getElementById('notes-next-day').addEventListener('click', () => openDailyNoteForDate(addDaysIso(state.noteDate, 1)));
+  document.getElementById('notes-date-picker').addEventListener('change', (e) => {
+    if (e.target.value) openDailyNoteForDate(e.target.value);
+  });
+  for (const tabBtn of document.querySelectorAll('[data-note-tab]')) {
+    tabBtn.addEventListener('click', () => setNoteTab(tabBtn.dataset.noteTab));
+  }
+  document.getElementById('panel-note-preview').addEventListener('beforematch', () => setNoteTab('preview'));
+  document.getElementById('panel-note-write').addEventListener('beforematch', () => setNoteTab('write'));
+
+  const noteEditor = document.getElementById('daily-note-editor');
+  noteEditor.addEventListener('input', () => {
+    state.noteDirty = true;
+    document.getElementById('notes-save-status').textContent = 'Unsaved...';
+    if (state.noteSaveTimer) clearTimeout(state.noteSaveTimer);
+    state.noteSaveTimer = setTimeout(() => {
+      if (state.noteDirty && state.activeView === 'notes') {
+        saveCurrentDailyNote({ silent: true });
+      }
+    }, 1200);
+  });
+  noteEditor.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      saveCurrentDailyNote();
+    }
+  });
+  document.getElementById('btn-note-save').addEventListener('click', () => saveCurrentDailyNote());
+  document.getElementById('btn-note-insert-schedule').addEventListener('click', () => {
+    const { events } = getItemsForDate(state.noteDate, { includeWeekly: true });
+    if (events.length === 0) {
+      showToast('No Canopy events scheduled on this day.');
+      return;
+    }
+    const lines = ['## Schedule'];
+    for (const ev of events) {
+      const timePrefix = ev.all_day ? 'All day' : (ev.start_time ? (ev.end_time ? `${ev.start_time}-${ev.end_time}` : ev.start_time) : '');
+      lines.push(`- ${timePrefix ? `${timePrefix} ` : ''}${ev.title}`);
+    }
+    const current = noteEditor.value.trimEnd();
+    noteEditor.value = `${current}\n\n${lines.join('\n')}\n`;
+    state.noteDirty = true;
+    saveCurrentDailyNote();
+  });
+  document.getElementById('btn-obs-sync').addEventListener('click', () => runObsidianGitAction('/api/notes/git/sync', 'Sync'));
+  document.getElementById('btn-obs-pull').addEventListener('click', () => runObsidianGitAction('/api/notes/git/pull', 'Pull'));
 
   // Tasks controls
   for (const b of document.querySelectorAll('[data-task-scope]')) {
@@ -2342,6 +2851,9 @@ function bindEvents() {
   document.getElementById('btn-settings-push').addEventListener('click', () => runGitAction('/api/git/push', 'Push'));
   document.getElementById('btn-settings-init-git').addEventListener('click', () => runGitAction('/api/git/init', 'Git init'));
 
+  document.getElementById('cfg-gcal-auth-mode').addEventListener('change', updateGcalAuthVisibility);
+  document.getElementById('btn-gcal-sync-now').addEventListener('click', runGcalSyncNow);
+
   document.getElementById('settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const payload = {
@@ -2352,6 +2864,19 @@ function bindEvents() {
       pull_before_push: document.getElementById('cfg-pull-before-push').checked,
       remote_url: document.getElementById('cfg-remote-url').value.trim(),
       init_if_missing: true,
+      obsidian_repo_path: document.getElementById('cfg-obsidian-repo-path').value.trim(),
+      daily_notes_folder: document.getElementById('cfg-daily-notes-folder').value.trim() || 'Daily',
+      gcal_enabled: document.getElementById('cfg-gcal-enabled').checked,
+      gcal_auth_mode: document.getElementById('cfg-gcal-auth-mode').value,
+      gcal_calendar_id: document.getElementById('cfg-gcal-calendar-id').value.trim() || 'primary',
+      gcal_timezone: document.getElementById('cfg-gcal-timezone').value.trim() || 'America/Edmonton',
+      gcal_service_account_path: document.getElementById('cfg-gcal-sa-path').value.trim(),
+      gcal_client_id: document.getElementById('cfg-gcal-client-id').value.trim(),
+      gcal_client_secret: document.getElementById('cfg-gcal-client-secret').value.trim(),
+      gcal_refresh_token: document.getElementById('cfg-gcal-refresh-token').value.trim(),
+      gcal_auto_sync_minutes: Number(document.getElementById('cfg-gcal-auto-sync').value) || 0,
+      gcal_include_weekly: document.getElementById('cfg-gcal-include-weekly').checked,
+      gcal_clear_credentials: false,
     };
     try {
       state.snapshot = await api('/api/config', { method: 'PUT', body: JSON.stringify(payload) });

@@ -6,6 +6,7 @@ canopy.pdb
 
 # Local runtime config & vault checkout
 .canopy-config.json
+.canopy-gcal-ledger.json
 vault/
 .DS_Store
 Thumbs.db

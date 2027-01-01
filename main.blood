@@ -17,12 +17,13 @@ pub struct WatchSignal {
     pub last_seen_seq: u64 = 0u64,
     pub stop: bool = false,
     pub target_root: str = "",
+    pub extra_root: str = "",
     pub last_auto_sync_check_ms: u64 = 0u64,
 }
 
-priv fn open_vault_watcher(path: str) -> Option<watch.Watch> needs { std.sys.Fs } {
+priv fn open_vault_watcher(path: str, extra_path: str) -> Option<watch.Watch> needs { std.sys.Fs } {
     let cfg: watch.Config = watch.Config {
-        ignore: [".git", "*.tmp", ".DS_Store", "Thumbs.db"],
+        ignore: [".git", ".obsidian", "*.tmp", ".DS_Store", "Thumbs.db"],
         coalesce_ms: 150u64,
         gitignore: true,
     }
@@ -30,6 +31,12 @@ priv fn open_vault_watcher(path: str) -> Option<watch.Watch> needs { std.sys.Fs 
     match opened {
         .Ok(w) => {
             let _root: Option<u32> = w.attach(path)
+            if !extra_path.trim().is_empty() && extra_path != path {
+                let extra_exists: bool = std.sys.Fs.exists(extra_path) catch { std.sys.IoError { .. } => false }
+                if extra_exists {
+                    let _extra: Option<u32> = w.attach(extra_path)
+                }
+            }
             .Some(move w)
         },
         .Err(_) => .None,
@@ -45,20 +52,23 @@ priv fn close_vault_watcher(move opt: Option<watch.Watch>) needs { std.sys.Fs } 
 
 priv fn run_vault_watcher_loop(move sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
     defer std.sync.Shared.release_mutex(move sig_box)
-    let watched_path: str = std.sync.Shared.with_mutex(sig_box, { mut s => s.target_root.clone() })
-    let watcher_opt: Option<watch.Watch> = open_vault_watcher(watched_path)
+    let (watched_path, watched_extra): (str, str) = std.sync.Shared.with_mutex(sig_box, { mut s =>
+        (s.target_root.clone(), s.extra_root.clone())
+    })
+    let watcher_opt: Option<watch.Watch> = open_vault_watcher(watched_path, watched_extra)
 
     loop {
-        let (should_stop, next_root): (bool, str) = std.sync.Shared.with_mutex(sig_box, { mut s =>
-            (s.stop, s.target_root.clone())
+        let (should_stop, next_root, next_extra): (bool, str, str) = std.sync.Shared.with_mutex(sig_box, { mut s =>
+            (s.stop, s.target_root.clone(), s.extra_root.clone())
         })
         if should_stop {
             break
         }
-        if next_root != watched_path {
+        if next_root != watched_path || next_extra != watched_extra {
             close_vault_watcher(move watcher_opt)
-            watcher_opt = open_vault_watcher(next_root)
+            watcher_opt = open_vault_watcher(next_root, next_extra)
             watched_path = next_root.clone()
+            watched_extra = next_extra.clone()
         }
         let md_changed: bool = match move watcher_opt {
             .Some(w) => {
@@ -94,15 +104,18 @@ priv fn run_vault_watcher_loop(move sig_box: std.sync.Shared<std.sync.Mutex<Watc
 }
 
 pub service WatchSignalStore {
-    fn poll_fs_changed(vroot: str) -> bool
+    fn poll_fs_changed(vroot: str, extra_root: str) -> bool
     fn should_run_auto_sync(now_ms: u64) -> bool
 }
 
 pub layer WatchSignalStore.Shared(sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>): WatchSignalStore {
-    fn poll_fs_changed(vroot: str) -> bool {
+    fn poll_fs_changed(vroot: str, extra_root: str) -> bool {
         std.sync.Shared.with_mutex(sig_box, { mut s =>
             if s.target_root != vroot {
                 s.target_root = vroot.clone()
+            }
+            if s.extra_root != extra_root {
+                s.extra_root = extra_root.clone()
             }
             if s.fs_seq > s.last_seen_seq {
                 s.last_seen_seq = s.fs_seq
@@ -125,17 +138,19 @@ pub layer WatchSignalStore.Shared(sig_box: std.sync.Shared<std.sync.Mutex<WatchS
     }
 }
 
-pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
+pub layer CanopyTicker: http.Ticker needs { StateStore, WatchSignalStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
     fn on_tick(now_ms: u64) -> http.TickAction {
         check_timer_expiry_tick()
         let cfg: AppConfig = StateStore.get_config()
         let vroot: str = vault_root(cfg)
-        if WatchSignalStore.poll_fs_changed(vroot) {
+        let extra: str = if has_obsidian_repo(cfg) { daily_notes_dir(cfg) } else { "" }
+        if WatchSignalStore.poll_fs_changed(vroot, extra) {
             publish_vault_changed("fs_watch")
         }
         if WatchSignalStore.should_run_auto_sync(now_ms) {
             publish_sse_ping()
             maybe_auto_sync_tick()
+            maybe_gcal_auto_sync_tick()
         }
         http.TickAction.Continue
     }
@@ -249,8 +264,10 @@ pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         defer std.sync.Shared.release_mutex(move state_for_app)
 
         let vroot: str = vault_root(cfg)
+        let extra_watch: str = if has_obsidian_repo(cfg) { daily_notes_dir(cfg) } else { "" }
         let sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>> = std.sync.Shared.new_mutex(WatchSignal {
             target_root: vroot.clone(),
+            extra_root: extra_watch,
         })
         defer std.sync.Shared.release_mutex(move sig_box)
 
@@ -301,6 +318,7 @@ pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         provide {
             StateStore.Shared(state_for_app),
             WatchSignalStore.Shared(sig_for_ticker),
+            GcalTransport.Live,
             http.SseHub.Memory(http.SseHubConfig {}),
             CanopyExchange,
             CanopyTicker,

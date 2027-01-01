@@ -205,7 +205,7 @@ test "tasks vs custom lists separation, git sync, and HTTP loopback API" {
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), GcalTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             let state_resp: http.Response = http.call(http.Method.Get, "/api/state")
             assert state_resp.status == 200u16
 
@@ -245,6 +245,443 @@ test "tasks vs custom lists separation, git sync, and HTTP loopback API" {
             assert sync_resp.status == 200u16
             let status_after: GitStatus = inspect_git_status(cfg, SyncRecord {})
             assert status_after.dirty_count == 0u64
+        }
+    }
+}
+
+// =========================================================================
+// Feature #7 Tests: Daily Notes + Linked Obsidian Git Repository
+// =========================================================================
+
+test "daily notes wikilink resolution, backlinks, and separate Obsidian Git sync" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-daily-test-")?
+        defer { tmp.close() ?? () }
+
+        let canopy_repo: str = std.path.join(tmp.path(), "canopy-vault")
+        let obs_remote: str = std.path.join(tmp.path(), "obsidian-remote.git")
+        let obs_repo: str = std.path.join(tmp.path(), "Obsidian-Git")
+        std.sys.Fs.make_dir_all(canopy_repo)?
+        std.sys.Fs.make_dir_all(obs_remote)?
+        std.sys.Fs.make_dir_all(obs_repo)?
+
+        assert run_git(obs_remote, ["init", "--bare", "-b", "main"], 10u64).ok
+
+        let cfg: AppConfig = AppConfig {
+            repo_path: canopy_repo.clone(),
+            subfolder: "",
+            auto_sync_minutes: 0u64,
+            commit_message_prefix: "vault backup",
+            pull_before_push: true,
+            obsidian_repo_path: obs_repo.clone(),
+            daily_notes_folder: "Daily",
+        }
+        seed_vault_if_empty(cfg)?
+
+        // Initialize the separate Obsidian Git repo and attach its own remote
+        let obs_cfg: AppConfig = obsidian_git_app_config(cfg)
+        assert git_init_repo(obs_cfg).ok
+        assert git_set_remote(obs_cfg, obs_remote).ok
+
+        // Create an existing note in Obsidian-Git that links back to 2027-01-15
+        let proj_dir: str = std.path.join(obs_repo, "Projects")
+        std.sys.Fs.make_dir_all(proj_dir)?
+        std.sys.write_text(
+            std.path.join(proj_dir, "Thesis.md"),
+            "# Thesis Plan\n\nKickoff meeting notes in [[2027-01-15]].\n",
+        )?
+        assert run_git(obs_repo, ["add", "Projects/Thesis.md"], 10u64).ok
+        assert run_git(obs_repo, ["commit", "-m", "initial obsidian note"], 10u64).ok
+
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg.clone(),
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide { StateStore.Shared(s2), GcalTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+            // Invalid date rejected with 400
+            let bad_resp: http.Response = http.call(http.Method.Get, "/api/notes/daily/not-a-date")
+            assert bad_resp.status == 400u16
+
+            // Save a daily note with an existing wikilink [[Thesis]] and a missing wikilink [[Unwritten]]
+            let save_body: str = std.json.encode(DailyNoteSaveRequest {
+                content: "# 2027-01-15\n\nWorked on [[Thesis|My Thesis]] and sketched [[Unwritten]].\n",
+            })
+            let put_resp: http.Response = http.call(
+                http.Method.Put,
+                "/api/notes/daily/2027-01-15",
+                "Content-Type: application/json\r\n",
+                save_body,
+            )
+            assert put_resp.status == 200u16
+            let saved_note: DailyNote = std.json.decode<DailyNote>(put_resp.body.as_bytes().to_str()?)?
+            assert saved_note.exists
+            assert saved_note.using_obsidian_repo
+            assert saved_note.rel_path == "Daily/2027-01-15.md"
+            assert saved_note.wikilinks.len() == 2u64
+            assert saved_note.wikilinks[0u64].target == "Thesis"
+            assert saved_note.wikilinks[0u64].alias == "My Thesis"
+            assert saved_note.wikilinks[0u64].exists
+            assert saved_note.wikilinks[0u64].rel_path == "Projects/Thesis.md"
+            assert saved_note.wikilinks[1u64].target == "Unwritten"
+            assert !saved_note.wikilinks[1u64].exists
+            assert saved_note.backlinks.len() == 1u64
+            assert saved_note.backlinks[0u64].rel_path == "Projects/Thesis.md"
+
+            // Confirm file was written inside Obsidian-Git (NOT canopy-vault)
+            let expected_obs_file: str = std.path.join(std.path.join(obs_repo, "Daily"), "2027-01-15.md")
+            let wrong_canopy_file: str = std.path.join(std.path.join(canopy_repo, "Daily"), "2027-01-15.md")
+            assert std.sys.Fs.exists(expected_obs_file)?
+            assert !std.sys.Fs.exists(wrong_canopy_file)?
+
+            // Preview linked Obsidian note safely via /api/notes/vault?path=...
+            let preview_resp: http.Response = http.call(http.Method.Get, "/api/notes/vault?path=Projects%2FThesis.md")
+            assert preview_resp.status == 200u16
+            let preview: ObsidianNotePreview = std.json.decode<ObsidianNotePreview>(preview_resp.body.as_bytes().to_str()?)?
+            assert preview.exists
+            assert preview.content.contains("Kickoff meeting notes")
+
+            // Path traversal attempt is sanitized and cannot escape vault
+            let trav_resp: http.Response = http.call(http.Method.Get, "/api/notes/vault?path=..%2F..%2Fetc%2Fpasswd")
+            assert trav_resp.status == 404u16
+
+            // List daily notes index
+            let idx_resp: http.Response = http.call(http.Method.Get, "/api/notes/daily")
+            assert idx_resp.status == 200u16
+            let idx: DailyNotesIndex = std.json.decode<DailyNotesIndex>(idx_resp.body.as_bytes().to_str()?)?
+            assert idx.using_obsidian_repo
+            assert idx.notes.len() == 1u64
+            assert idx.notes[0u64].date == "2027-01-15"
+
+            // Sync Obsidian-Git independently to its own remote
+            let obs_sync_resp: http.Response = http.call(http.Method.Post, "/api/notes/git/sync")
+            assert obs_sync_resp.status == 200u16
+            let obs_status_after: GitStatus = inspect_obsidian_git_status(cfg, SyncRecord {})
+            assert obs_status_after.dirty_count == 0u64
+        }
+    }
+}
+
+// =========================================================================
+// Feature #1 (Option B) Tests: Built-In Two-Way Google Calendar API v3 Sync
+// =========================================================================
+
+test "google calendar all-day and timed event conversion and secret redaction" {
+    // All-day Google Calendar event (exclusive end date 2027-05-04 -> inclusive 2027-05-03)
+    let g_allday: GcalApiEvent = GcalApiEvent {
+        id: "gcal_allday_1",
+        status: "confirmed",
+        summary: "Spring Retreat",
+        description: "Cabin trip",
+        updated: "2027-04-01T10:00:00Z",
+        start: GcalEventTime { date: "2027-05-01" },
+        end: GcalEventTime { date: "2027-05-04" },
+    }
+    let c_allday: CalendarEvent = gcal_event_to_canopy(g_allday, "evt_gcal_1", "#5f7282", "main")
+    assert c_allday.all_day
+    assert c_allday.date == "2027-05-01"
+    assert c_allday.end_date == "2027-05-03"
+    assert c_allday.notes == "Cabin trip"
+
+    let out_allday_json: str = canopy_event_to_gcal_json(c_allday, "America/Edmonton", "-06:00")
+    assert out_allday_json.contains("\"date\":\"2027-05-01\"")
+    assert out_allday_json.contains("\"date\":\"2027-05-04\"")
+
+    // Timed Google Calendar event
+    let g_timed: GcalApiEvent = GcalApiEvent {
+        id: "gcal_timed_1",
+        status: "confirmed",
+        summary: "Dentist Appointment",
+        description: "Downtown clinic",
+        updated: "2027-04-02T10:00:00Z",
+        start: GcalEventTime { dateTime: "2027-05-10T14:30:00-06:00", timeZone: "America/Edmonton" },
+        end: GcalEventTime { dateTime: "2027-05-10T15:45:00-06:00", timeZone: "America/Edmonton" },
+    }
+    let c_timed: CalendarEvent = gcal_event_to_canopy(g_timed, "evt_gcal_2", "#5f7282", "main")
+    assert !c_timed.all_day
+    assert c_timed.date == "2027-05-10"
+    assert c_timed.start_time == "14:30"
+    assert c_timed.end_time == "15:45"
+
+    let out_timed_json: str = canopy_event_to_gcal_json(c_timed, "America/Edmonton", "-06:00")
+    assert out_timed_json.contains("2027-05-10T14:30:00-06:00")
+    assert out_timed_json.contains("2027-05-10T15:45:00-06:00")
+    assert out_timed_json.contains("America/Edmonton")
+
+    // Secret redaction blanks client_secret and refresh_token while keeping calendar_id
+    let secret_cfg: AppConfig = AppConfig {
+        gcal_enabled: true,
+        gcal_auth_mode: "oauth2",
+        gcal_calendar_id: "wallaceliam07@gmail.com",
+        gcal_client_id: "cid-123",
+        gcal_client_secret: "super-secret",
+        gcal_refresh_token: "refresh-secret",
+    }
+    let redacted: AppConfig = redact_config_secrets(secret_cfg)
+    assert redacted.gcal_client_id == "cid-123"
+    assert redacted.gcal_client_secret.is_empty()
+    assert redacted.gcal_refresh_token.is_empty()
+}
+
+priv struct MockGcalServer {
+    pub events: Vec<GcalApiEvent> = [],
+    pub next_id: u64 = 1u64,
+    pub token_calls: u64 = 0u64,
+    pub post_calls: u64 = 0u64,
+    pub patch_calls: u64 = 0u64,
+}
+
+@derive(std.Json)
+priv struct MockGcalListWrap {
+    pub items: Vec<GcalApiEvent> = [],
+}
+
+priv layer MockGcalTransport(box: std.sync.Shared<std.sync.Mutex<MockGcalServer>>): GcalTransport {
+    fn request(method: str, url: str, _auth_header: str, _content_type: str, body: str) -> HttpApiResponse {
+        if url.contains("oauth2.googleapis.com/token") {
+            std.sync.Shared.with_mutex(box, { mut m => m.token_calls += 1u64 })
+            return HttpApiResponse {
+                status: 200u16,
+                body: "{\"access_token\":\"mock-tok-1\",\"expires_in\":3600,\"token_type\":\"Bearer\"}",
+                error: "",
+            }
+        }
+        if method == "GET" && url.contains("/events") {
+            let items: Vec<GcalApiEvent> = std.sync.Shared.with_mutex(box, { mut m => m.events.clone() })
+            return HttpApiResponse {
+                status: 200u16,
+                body: std.json.encode(MockGcalListWrap { items: move items }),
+                error: "",
+            }
+        }
+        if method == "POST" && url.contains("/events") {
+            let incoming: GcalApiEvent = std.json.decode<GcalApiEvent>(body) catch {
+                std.json.Bad { .. } => GcalApiEvent {},
+            }
+            let created: GcalApiEvent = std.sync.Shared.with_mutex(box, { mut m =>
+                let gid: str = "gcal_created_${m.next_id}"
+                m.next_id += 1u64
+                m.post_calls += 1u64
+                let ev: GcalApiEvent = GcalApiEvent {
+                    id: gid,
+                    status: "confirmed",
+                    summary: incoming.summary.clone(),
+                    description: incoming.description.clone(),
+                    updated: "2027-01-01T12:00:00Z",
+                    start: incoming.start.clone(),
+                    end: incoming.end.clone(),
+                }
+                m.events.push(ev.clone())
+                ev
+            })
+            return HttpApiResponse { status: 200u16, body: std.json.encode(created), error: "" }
+        }
+        if method == "PATCH" && url.contains("/events/") {
+            let incoming: GcalApiEvent = std.json.decode<GcalApiEvent>(body) catch {
+                std.json.Bad { .. } => GcalApiEvent {},
+            }
+            let after_ev: str = match try url.find("/events/") {
+                .Ok(idx) => safe_slice(url, idx + 8u64, url.len()),
+                .Err(_) => "",
+            }
+            let target_id: str = match try after_ev.find("?") {
+                .Ok(qidx) => safe_slice(after_ev, 0u64, qidx),
+                .Err(_) => after_ev,
+            }
+            let patched: GcalApiEvent = std.sync.Shared.with_mutex(box, { mut m =>
+                m.patch_calls += 1u64
+                let out_ev: GcalApiEvent = GcalApiEvent {}
+                for i in 0u64..m.events.len() {
+                    if m.events[i].id == target_id {
+                        let next_ev: GcalApiEvent = GcalApiEvent {
+                            id: target_id.clone(),
+                            status: "confirmed",
+                            summary: incoming.summary.clone(),
+                            description: incoming.description.clone(),
+                            updated: "2027-01-02T12:00:00Z",
+                            start: incoming.start.clone(),
+                            end: incoming.end.clone(),
+                        }
+                        m.events[i] = next_ev.clone()
+                        out_ev = move next_ev
+                        break
+                    }
+                }
+                out_ev
+            })
+            return HttpApiResponse { status: 200u16, body: std.json.encode(patched), error: "" }
+        }
+        HttpApiResponse { status: 404u16, body: "not found", error: "" }
+    }
+
+    fn sign_rs256(_private_key_pem: str, _signing_input: str) -> Result<str, str> {
+        .Ok("mock_signature_b64url")
+    }
+}
+
+priv fn find_event_by_id_test(cfg: AppConfig, target_id: str) -> CalendarEvent needs { std.sys.Fs } fails { std.NotFound } {
+    let evs: Vec<CalendarEvent> = load_all_events(cfg)
+    for i in 0u64..evs.len() {
+        if evs[i].id == target_id {
+            return evs[i].clone()
+        }
+    }
+    fail std.NotFound {}
+}
+
+test "built-in two-way google calendar sync via HTTP API (create, update, idempotency, conflict, weekly filter)" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-gcal-test-")?
+        defer { tmp.close() ?? () }
+
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        std.sys.Fs.make_dir_all(repo_dir)?
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            gcal_enabled: true,
+            gcal_auth_mode: "oauth2",
+            gcal_calendar_id: "primary",
+            gcal_timezone: "America/Edmonton",
+            gcal_client_id: "test-client-id",
+            gcal_client_secret: "test-client-secret",
+            gcal_refresh_token: "test-refresh-token",
+            gcal_include_weekly: false,
+        }
+        seed_vault_if_empty(cfg)?
+
+        // Seed 1 main Canopy event + 1 weekly-only class event (should NOT be pushed when gcal_include_weekly is false)
+        let local_ev: CalendarEvent = create_event(cfg, EventDraft {
+            title: "Project Demo",
+            date: "2027-02-10",
+            end_date: "2027-02-10",
+            start_time: "14:00",
+            end_time: "15:00",
+            all_day: false,
+            scope: "main",
+            notes: "Room 301",
+        })?
+        let _weekly_ev: CalendarEvent = create_event(cfg, EventDraft {
+            title: "CS 301 Lecture",
+            date: "2027-02-10",
+            end_date: "2027-02-10",
+            start_time: "10:00",
+            end_time: "11:30",
+            all_day: false,
+            recurrence: "weekly",
+            scope: "weekly",
+            notes: "Weekly only class",
+        })?
+
+        // Seed 1 remote Google Calendar event
+        let mock_box: std.sync.Shared<std.sync.Mutex<MockGcalServer>> = std.sync.Shared.new_mutex(MockGcalServer {
+            events: [
+                GcalApiEvent {
+                    id: "gcal_remote_1",
+                    status: "confirmed",
+                    summary: "Doctor Visit",
+                    description: "Annual checkup",
+                    updated: "2027-01-10T09:00:00Z",
+                    start: GcalEventTime { dateTime: "2027-02-12T09:30:00-07:00", timeZone: "America/Edmonton" },
+                    end: GcalEventTime { dateTime: "2027-02-12T10:30:00-07:00", timeZone: "America/Edmonton" },
+                },
+            ],
+        })
+        defer std.sync.Shared.release_mutex(move mock_box)
+        let mock_for_layer: std.sync.Shared<std.sync.Mutex<MockGcalServer>> = std.sync.Shared.share(mock_box)
+        defer std.sync.Shared.release_mutex(move mock_for_layer)
+
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg.clone(),
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide {
+            StateStore.Shared(s2),
+            MockGcalTransport(mock_for_layer),
+            http.SseHub.Memory(http.SseHubConfig {}),
+            TasksHttpApp,
+            http.Call.Loopback,
+        } {
+            // Sync 1: pushes local_ev (not weekly_ev) and pulls gcal_remote_1
+            let r1: http.Response = http.call(http.Method.Post, "/api/gcal/sync")
+            assert r1.status == 200u16
+            let res1: GcalSyncResult = std.json.decode<GcalSyncResult>(r1.body.as_bytes().to_str()?)?
+            assert res1.ok
+            assert res1.pushed_created == 1u64
+            assert res1.pulled_created == 1u64
+            assert res1.conflicts == 0u64
+
+            let all_after_1: Vec<CalendarEvent> = load_all_events(cfg)
+            assert all_after_1.len() == 3u64
+            let remote_count: u64 = std.sync.Shared.with_mutex(mock_box, { mut m => m.events.len() })
+            assert remote_count == 2u64
+
+            // Sync 2: immediate re-sync is 100% idempotent (zero creates/updates, reuses cached token!)
+            let r2: http.Response = http.call(http.Method.Post, "/api/gcal/sync")
+            assert r2.status == 200u16
+            let res2: GcalSyncResult = std.json.decode<GcalSyncResult>(r2.body.as_bytes().to_str()?)?
+            assert res2.pushed_created == 0u64
+            assert res2.pushed_updated == 0u64
+            assert res2.pulled_created == 0u64
+            assert res2.pulled_updated == 0u64
+            let tok_calls: u64 = std.sync.Shared.with_mutex(mock_box, { mut m => m.token_calls })
+            assert tok_calls == 1u64
+
+            // Sync 3: edit Canopy event locally AND edit Google Calendar event remotely
+            let _upd_local: CalendarEvent = update_event(cfg, local_ev.id, EventDraft {
+                title: "Project Demo (Updated)",
+                date: "2027-02-10",
+                end_date: "2027-02-10",
+                start_time: "14:00",
+                end_time: "15:30",
+                all_day: false,
+                scope: "main",
+                notes: "Moved to Room 405",
+            })?
+            std.sync.Shared.with_mutex(mock_box, { mut m =>
+                m.events[0u64].summary = "Doctor Visit (Rescheduled)"
+                m.events[0u64].updated = "2027-01-15T09:00:00Z"
+            })
+            let r3: http.Response = http.call(http.Method.Post, "/api/gcal/sync")
+            assert r3.status == 200u16
+            let res3: GcalSyncResult = std.json.decode<GcalSyncResult>(r3.body.as_bytes().to_str()?)?
+            assert res3.pushed_updated == 1u64
+            assert res3.pulled_updated == 1u64
+            assert res3.conflicts == 0u64
+            let pulled_doc: CalendarEvent = find_event_by_id_test(cfg, "evt_gcal_gcal_remote_1")?
+            assert pulled_doc.title == "Doctor Visit (Rescheduled)"
+
+            // Sync 4: simultaneous edits on both sides are flagged as a conflict without overwriting
+            let _conflict_local: CalendarEvent = update_event(cfg, local_ev.id, EventDraft {
+                title: "Local Conflict Title",
+                date: "2027-02-10",
+                end_date: "2027-02-10",
+                start_time: "14:00",
+                end_time: "15:30",
+                all_day: false,
+                scope: "main",
+                notes: "Local edit",
+            })?
+            std.sync.Shared.with_mutex(mock_box, { mut m =>
+                m.events[1u64].summary = "Remote Conflict Title"
+            })
+            let r4: http.Response = http.call(http.Method.Post, "/api/gcal/sync")
+            assert r4.status == 200u16
+            let res4: GcalSyncResult = std.json.decode<GcalSyncResult>(r4.body.as_bytes().to_str()?)?
+            assert res4.conflicts == 1u64
+            assert find_event_by_id_test(cfg, local_ev.id)?.title == "Local Conflict Title"
         }
     }
 }

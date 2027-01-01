@@ -1,0 +1,912 @@
+namespace canopy
+
+// =========================================================================
+// Built-in Two-Way Google Calendar API v3 Sync Engine
+// =========================================================================
+
+pub struct HttpApiResponse {
+    pub status: u16 = 0u16,
+    pub body: str = "",
+    pub error: str = "",
+}
+
+pub service GcalTransport {
+    fn request(method: str, url: str, auth_header: str, content_type: str, body: str) -> HttpApiResponse
+    fn sign_rs256(private_key_pem: str, signing_input: str) -> Result<str, str>
+}
+
+priv fn temp_base_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("TMPDIR") is .Some(d) {
+        if !d.trim().is_empty() {
+            return d.trim()
+        }
+    }
+    if std.sys.Env.var("TEMP") is .Some(d) {
+        if !d.trim().is_empty() {
+            return d.trim()
+        }
+    }
+    if std.sys.Env.var("TMP") is .Some(d) {
+        if !d.trim().is_empty() {
+            return d.trim()
+        }
+    }
+    "/tmp"
+}
+
+pub layer GcalTransport.Live: GcalTransport needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    fn request(method: str, url: str, auth_header: str, content_type: str, body: str) -> HttpApiResponse {
+        let cmd: std.sys.Command = std.sys.command("curl")
+        std.sys.arg(mut cmd, "-sS")
+        std.sys.arg(mut cmd, "--max-time")
+        std.sys.arg(mut cmd, "20")
+        std.sys.arg(mut cmd, "-X")
+        std.sys.arg(mut cmd, method)
+        std.sys.arg(mut cmd, "-w")
+        std.sys.arg(mut cmd, "\n%{http_code}")
+        if !auth_header.trim().is_empty() {
+            std.sys.arg(mut cmd, "-H")
+            std.sys.arg(mut cmd, "Authorization: ${auth_header}")
+        }
+        if !content_type.trim().is_empty() {
+            std.sys.arg(mut cmd, "-H")
+            std.sys.arg(mut cmd, "Content-Type: ${content_type}")
+        }
+        if !body.is_empty() {
+            std.sys.arg(mut cmd, "--data-raw")
+            std.sys.arg(mut cmd, body)
+        }
+        std.sys.arg(mut cmd, url)
+        std.sys.timeout(mut cmd, 25_000_000_000u64)
+
+        let res: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+        match res {
+            .Ok(out) => {
+                if out.timed_out {
+                    return HttpApiResponse { status: 0u16, body: "", error: "HTTP request timed out" }
+                }
+                let code_ok: bool = match out.status {
+                    std.sys.Exit.Code { code } => code == 0u8,
+                    _ => false,
+                }
+                let raw: str = out.stdout.replace("\r\n", "\n")
+                let last_nl: Result<u64, std.NotFound> = try raw.rfind("\n")
+                match last_nl {
+                    .Ok(idx) => {
+                        let resp_body: str = safe_slice(raw, 0u64, idx)
+                        let status_str: str = safe_slice(raw, idx + 1u64, raw.len()).trim()
+                        let parsed_u64: u64 = std.num.parse_u64(status_str) catch {
+                            std.Malformed { .. } => 0u64,
+                            std.Overflow { .. } => 0u64,
+                        }
+                        let st: u16 = if parsed_u64 <= 999u64 { parsed_u64.to_u16() } else { 0u16 }
+                        HttpApiResponse {
+                            status: st,
+                            body: resp_body,
+                            error: if code_ok { "" } else { out.stderr.trim() },
+                        }
+                    },
+                    .Err(_) => HttpApiResponse {
+                        status: 0u16,
+                        body: raw,
+                        error: if code_ok { "Malformed HTTP status output" } else { out.stderr.trim() },
+                    },
+                }
+            },
+            .Err(err) => HttpApiResponse {
+                status: 0u16,
+                body: "",
+                error: "Failed to run curl: ${std.sys.IoKind.message(err.kind)}",
+            },
+        }
+    }
+
+    fn sign_rs256(private_key_pem: str, signing_input: str) -> Result<str, str> {
+        let base: str = temp_base_dir()
+        let stamp: str = generate_id("gcal_jwt")
+        let key_path: str = std.path.join(base, "${stamp}.key")
+        let in_path: str = std.path.join(base, "${stamp}.in")
+        let sig_path: str = std.path.join(base, "${stamp}.sig")
+
+        defer {
+            let _rm1: Result<(), std.sys.IoError> = try std.sys.Fs.remove(key_path)
+            let _rm2: Result<(), std.sys.IoError> = try std.sys.Fs.remove(in_path)
+            let _rm3: Result<(), std.sys.IoError> = try std.sys.Fs.remove(sig_path)
+        }
+
+        let w1: Result<(), std.sys.IoError> = try std.sys.write_text(key_path, private_key_pem)
+        if w1 is .Err(e) {
+            return .Err("Failed writing temp key: ${std.sys.IoKind.message(e.kind)}")
+        }
+        let w2: Result<(), std.sys.IoError> = try std.sys.write_text(in_path, signing_input)
+        if w2 is .Err(e) {
+            return .Err("Failed writing JWT input: ${std.sys.IoKind.message(e.kind)}")
+        }
+
+        let cmd: std.sys.Command = std.sys.command("openssl")
+        std.sys.arg(mut cmd, "dgst")
+        std.sys.arg(mut cmd, "-sha256")
+        std.sys.arg(mut cmd, "-sign")
+        std.sys.arg(mut cmd, key_path)
+        std.sys.arg(mut cmd, "-out")
+        std.sys.arg(mut cmd, sig_path)
+        std.sys.arg(mut cmd, in_path)
+        std.sys.timeout(mut cmd, 10_000_000_000u64)
+
+        let run_res: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+        match run_res {
+            .Ok(out) => {
+                let ok: bool = match out.status {
+                    std.sys.Exit.Code { code } => code == 0u8 && !out.timed_out,
+                    _ => false,
+                }
+                if !ok {
+                    return .Err("openssl signing failed: ${out.stderr.trim()}")
+                }
+            },
+            .Err(e) => return .Err("Failed to run openssl: ${std.sys.IoKind.message(e.kind)}"),
+        }
+
+        let sig_res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(sig_path)
+        match sig_res {
+            .Ok(sig_bytes) => .Ok(std.enc.base64_str(sig_bytes.view_of(), std.enc.Base64.UrlNoPad)),
+            .Err(e) => .Err("Failed reading signature: ${std.sys.IoKind.message(e.kind)}"),
+        }
+    }
+}
+
+// =========================================================================
+// Google Calendar API JSON Wire Structs
+// =========================================================================
+
+@derive(std.Json)
+priv struct ServiceAccountKey {
+    pub client_email: str = "",
+    pub private_key: str = "",
+    pub token_uri: str = "https://oauth2.googleapis.com/token",
+}
+
+@derive(std.Json)
+priv struct OAuthTokenResponse {
+    pub access_token: str = "",
+    pub expires_in: u64 = 3600u64,
+    pub token_type: str = "",
+}
+
+@derive(std.Json)
+pub struct GcalEventTime {
+    pub date: str = "",
+    pub dateTime: str = "",
+    pub timeZone: str = "",
+}
+
+@derive(std.Json)
+pub struct GcalApiEvent {
+    pub id: str = "",
+    pub status: str = "",
+    pub summary: str = "",
+    pub description: str = "",
+    pub updated: str = "",
+    pub start: GcalEventTime = GcalEventTime {},
+    pub end: GcalEventTime = GcalEventTime {},
+}
+
+@derive(std.Json)
+priv struct GcalEventsListResponse {
+    pub items: Vec<GcalApiEvent> = [],
+    pub nextSyncToken: str = "",
+}
+
+@derive(std.Json)
+priv struct GcalAllDayTimeWrite {
+    pub date: str = "",
+}
+
+@derive(std.Json)
+priv struct GcalTimedTimeWrite {
+    pub dateTime: str = "",
+    pub timeZone: str = "",
+}
+
+@derive(std.Json)
+priv struct GcalAllDayWriteBody {
+    pub summary: str = "",
+    pub description: str = "",
+    pub start: GcalAllDayTimeWrite = GcalAllDayTimeWrite {},
+    pub end: GcalAllDayTimeWrite = GcalAllDayTimeWrite {},
+}
+
+@derive(std.Json)
+priv struct GcalTimedWriteBody {
+    pub summary: str = "",
+    pub description: str = "",
+    pub start: GcalTimedTimeWrite = GcalTimedTimeWrite {},
+    pub end: GcalTimedTimeWrite = GcalTimedTimeWrite {},
+}
+
+// =========================================================================
+// Pure Conversion, Encoding & Fingerprinting Helpers
+// =========================================================================
+
+priv fn hex_digit_upper(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 55u8 + n }
+}
+
+pub fn url_encode_component(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        let unreserved: bool = (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || (b >= 48u8 && b <= 57u8)
+            || b == 45u8
+            || b == 95u8
+            || b == 46u8
+            || b == 126u8
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_digit_upper(b / 16u8))
+            out.push_byte(hex_digit_upper(b % 16u8))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn iso_date_add_days(iso: str, delta: i64) -> str {
+    let parsed: Result<std.time.Date, std.Malformed> = try std.time.parse_date(iso.trim())
+    match parsed {
+        .Ok(d) => std.time.format_date(std.time.add_days(d, delta)),
+        .Err(_) => iso.trim(),
+    }
+}
+
+priv fn pad2_u64(n: u64) -> str {
+    if n < 10u64 { "0$n" } else { "$n" }
+}
+
+pub fn local_rfc3339_offset() -> str needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: std.time.wall_ns() }
+    let off_sec: i64 = std.sys.Clock.zone_offset(ts) catch { std.sys.IoError { .. } => 0i64 }
+    let sign: str = if off_sec < 0i64 { "-" } else { "+" }
+    let abs_sec: u64 = if off_sec < 0i64 {
+        (0i64 - off_sec).to_u64()
+    } else {
+        off_sec.to_u64()
+    }
+    let hours: u64 = abs_sec / 3600u64
+    let mins: u64 = (abs_sec % 3600u64) / 60u64
+    "${sign}${pad2_u64(hours)}:${pad2_u64(mins)}"
+}
+
+priv fn extract_rfc3339_date(dt: str) -> str {
+    let trimmed: str = dt.trim()
+    if trimmed.len() >= 10u64 {
+        safe_slice(trimmed, 0u64, 10u64)
+    } else {
+        ""
+    }
+}
+
+priv fn extract_rfc3339_hm(dt: str) -> str {
+    let trimmed: str = dt.trim()
+    if trimmed.len() >= 16u64 && (trimmed.byte(10u64) == 84u8 || trimmed.byte(10u64) == 116u8) {
+        safe_slice(trimmed, 11u64, 16u64)
+    } else {
+        ""
+    }
+}
+
+priv fn add_one_hour_hm(hm: str) -> str {
+    if hm.len() < 5u64 || hm.byte(2u64) != 58u8 {
+        return "10:00"
+    }
+    let h: u64 = std.num.parse_u64(safe_slice(hm, 0u64, 2u64)) catch {
+        std.Malformed { .. } => 9u64,
+        std.Overflow { .. } => 9u64,
+    }
+    let m: u64 = std.num.parse_u64(safe_slice(hm, 3u64, 5u64)) catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+    let next_h: u64 = if h >= 23u64 { 23u64 } else { h + 1u64 }
+    let next_m: u64 = if h >= 23u64 { 59u64 } else { m }
+    "${pad2_u64(next_h)}:${pad2_u64(next_m)}"
+}
+
+pub fn gcal_event_to_canopy(g: GcalApiEvent, canopy_id: str, color: str, scope: str) -> CalendarEvent {
+    let is_all_day: bool = !g.start.date.trim().is_empty()
+    let date: str = ""
+    let end_date: str = ""
+    let start_time: str = ""
+    let end_time: str = ""
+
+    if is_all_day {
+        date = g.start.date.trim()
+        let raw_end: str = g.end.date.trim()
+        if !raw_end.is_empty() {
+            let inclusive: str = iso_date_add_days(raw_end, -1i64)
+            end_date = if inclusive < date { date.clone() } else { inclusive }
+        } else {
+            end_date = date.clone()
+        }
+    } else {
+        date = extract_rfc3339_date(g.start.dateTime)
+        let raw_end_d: str = extract_rfc3339_date(g.end.dateTime)
+        end_date = if raw_end_d.is_empty() || raw_end_d < date { date.clone() } else { raw_end_d }
+        start_time = extract_rfc3339_hm(g.start.dateTime)
+        end_time = extract_rfc3339_hm(g.end.dateTime)
+    }
+
+    let title: str = if g.summary.trim().is_empty() { "Untitled event" } else { g.summary.trim() }
+    CalendarEvent {
+        id: canopy_id.clone(),
+        title: title,
+        date: date,
+        end_date: end_date,
+        start_time: start_time,
+        end_time: end_time,
+        all_day: is_all_day,
+        color: if color.trim().is_empty() { "#5f7282" } else { color.clone() },
+        recurrence: "none",
+        scope: if scope.trim() == "weekly" { "weekly" } else { "main" },
+        notes: g.description.trim(),
+    }
+}
+
+pub fn canopy_event_to_gcal_json(ev: CalendarEvent, tz: str, rfc_offset: str) -> str {
+    let clean_tz: str = if tz.trim().is_empty() { "America/Edmonton" } else { tz.trim() }
+    let clean_end: str = if ev.end_date.trim().is_empty() { ev.date.trim() } else { ev.end_date.trim() }
+    let is_all_day: bool = ev.all_day || ev.start_time.trim().is_empty()
+
+    if is_all_day {
+        let excl_end: str = iso_date_add_days(clean_end, 1i64)
+        let payload: GcalAllDayWriteBody = GcalAllDayWriteBody {
+            summary: ev.title.clone(),
+            description: ev.notes.clone(),
+            start: GcalAllDayTimeWrite { date: ev.date.trim() },
+            end: GcalAllDayTimeWrite { date: excl_end },
+        }
+        return std.json.encode(payload)
+    }
+
+    let st: str = ev.start_time.trim()
+    let et: str = if ev.end_time.trim().is_empty() { add_one_hour_hm(st) } else { ev.end_time.trim() }
+    let off: str = if rfc_offset.trim().is_empty() { "Z" } else { rfc_offset.trim() }
+    let start_dt: str = "${ev.date.trim()}T${st}:00${off}"
+    let end_dt: str = "${clean_end}T${et}:00${off}"
+    let payload: GcalTimedWriteBody = GcalTimedWriteBody {
+        summary: ev.title.clone(),
+        description: ev.notes.clone(),
+        start: GcalTimedTimeWrite { dateTime: start_dt, timeZone: clean_tz.clone() },
+        end: GcalTimedTimeWrite { dateTime: end_dt, timeZone: clean_tz },
+    }
+    std.json.encode(payload)
+}
+
+pub fn event_sync_fingerprint(ev: CalendarEvent) -> str {
+    let ad: str = if ev.all_day { "1" } else { "0" }
+    let ed: str = if ev.end_date.trim().is_empty() { ev.date.trim() } else { ev.end_date.trim() }
+    "${ev.title.trim()}|${ev.date.trim()}|${ed}|${ev.start_time.trim()}|${ev.end_time.trim()}|${ad}|${ev.notes.trim()}"
+}
+
+priv fn match_title_date_key(title: str, date: str) -> str {
+    "${std.text.ascii_lower_str(title.trim())}|${date.trim()}"
+}
+
+// =========================================================================
+// Ledger & Credential Helpers
+// =========================================================================
+
+pub fn gcal_has_credentials(cfg: AppConfig) -> bool {
+    if cfg.gcal_auth_mode == "oauth2" {
+        !cfg.gcal_client_id.trim().is_empty()
+            && !cfg.gcal_client_secret.trim().is_empty()
+            && !cfg.gcal_refresh_token.trim().is_empty()
+    } else {
+        !cfg.gcal_service_account_path.trim().is_empty()
+    }
+}
+
+pub fn gcal_ledger_path_for(config_path: str) -> str {
+    let norm: str = config_path.trim().replace("\\", "/")
+    match try norm.rfind("/") {
+        .Ok(idx) => {
+            let dir: str = safe_slice(norm, 0u64, idx)
+            if dir.is_empty() { ".canopy-gcal-ledger.json" } else { "${dir}/.canopy-gcal-ledger.json" }
+        },
+        .Err(_) => ".canopy-gcal-ledger.json",
+    }
+}
+
+pub fn load_gcal_ledger(path: str, calendar_id: str) -> GcalSyncLedger needs { std.sys.Fs } {
+    let fallback: GcalSyncLedger = GcalSyncLedger {
+        version: 1u64,
+        calendar_id: calendar_id.clone(),
+        last_sync_at: "",
+        entries: [],
+    }
+    let exists: bool = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return fallback
+    }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return fallback,
+        std.Malformed { .. } => return fallback,
+    }
+    std.json.decode<GcalSyncLedger>(text) catch {
+        std.json.Bad { .. } => fallback,
+    }
+}
+
+pub fn save_gcal_ledger(path: str, ledger: GcalSyncLedger) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let encoded: str = std.json.encode(ledger)
+    let pretty: str = std.json.format_pretty(encoded) catch { std.json.Bad { .. } => encoded }
+    std.sys.write_text(path, pretty)?
+}
+
+// =========================================================================
+// OAuth2 / Service Account Token Acquisition
+// =========================================================================
+
+priv fn acquire_gcal_access_token(cfg: AppConfig, cache: GcalTokenCache) -> Result<(str, GcalTokenCache), str> needs { GcalTransport, std.sys.Fs, std.sys.Clock } {
+    let now_ms: u64 = now_wall_ms()
+    if !cache.access_token.is_empty() && cache.expires_at_ms > now_ms + 60_000u64 {
+        return .Ok((cache.access_token.clone(), cache.clone()))
+    }
+
+    if cfg.gcal_auth_mode == "oauth2" {
+        if cfg.gcal_client_id.trim().is_empty()
+            || cfg.gcal_client_secret.trim().is_empty()
+            || cfg.gcal_refresh_token.trim().is_empty() {
+            return .Err("Google Calendar OAuth2 credentials are incomplete (need Client ID, Client Secret, and Refresh Token).")
+        }
+        let body: str = "grant_type=refresh_token&client_id=${url_encode_component(cfg.gcal_client_id.trim())}&client_secret=${url_encode_component(cfg.gcal_client_secret.trim())}&refresh_token=${url_encode_component(cfg.gcal_refresh_token.trim())}"
+        let resp: HttpApiResponse = GcalTransport.request(
+            "POST",
+            "https://oauth2.googleapis.com/token",
+            "",
+            "application/x-www-form-urlencoded",
+            body,
+        )
+        if resp.status < 200u16 || resp.status >= 300u16 {
+            let detail: str = if !resp.error.is_empty() { resp.error } else { resp.body }
+            return .Err("OAuth2 token refresh failed (HTTP ${resp.status}): ${safe_slice(detail, 0u64, 220u64)}")
+        }
+        let tok: OAuthTokenResponse = std.json.decode<OAuthTokenResponse>(resp.body) catch {
+            std.json.Bad { .. } => return .Err("Failed to parse OAuth2 token response"),
+        }
+        if tok.access_token.trim().is_empty() {
+            return .Err("OAuth2 response did not contain an access_token")
+        }
+        let ttl: u64 = if tok.expires_in == 0u64 { 3500u64 } else { tok.expires_in }
+        let next_cache: GcalTokenCache = GcalTokenCache {
+            access_token: tok.access_token.clone(),
+            expires_at_ms: now_ms + ttl * 1000u64,
+        }
+        return .Ok((tok.access_token, next_cache))
+    }
+
+    // Service Account JWT Bearer flow
+    let key_file: str = cfg.gcal_service_account_path.trim()
+    if key_file.is_empty() {
+        return .Err("Service Account JSON path is not set in Settings.")
+    }
+    let key_text: str = std.sys.Fs.read_text(key_file) catch {
+        std.sys.IoError { .. } => return .Err("Could not read Service Account JSON file: ${key_file}"),
+        std.Malformed { .. } => return .Err("Service Account JSON file is not valid UTF-8: ${key_file}"),
+    }
+    let sa: ServiceAccountKey = std.json.decode<ServiceAccountKey>(key_text) catch {
+        std.json.Bad { .. } => return .Err("Invalid Service Account JSON format"),
+    }
+    if sa.client_email.trim().is_empty() || sa.private_key.trim().is_empty() {
+        return .Err("Service Account JSON missing client_email or private_key")
+    }
+    let token_uri: str = if sa.token_uri.trim().is_empty() {
+        "https://oauth2.googleapis.com/token"
+    } else {
+        sa.token_uri.trim()
+    }
+
+    let iat: u64 = now_ms / 1000u64
+    let exp: u64 = iat + 3600u64
+    let header_json: str = "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
+    let claim_json: str = "{\"iss\":\"${sa.client_email.trim()}\",\"scope\":\"https://www.googleapis.com/auth/calendar\",\"aud\":\"${token_uri}\",\"iat\":${iat},\"exp\":${exp}}"
+    let h_bytes: Vec<u8> = std.bytes.of_str(header_json)
+    let c_bytes: Vec<u8> = std.bytes.of_str(claim_json)
+    let h_b64: str = std.enc.base64_str(h_bytes.view_of(), std.enc.Base64.UrlNoPad)
+    let c_b64: str = std.enc.base64_str(c_bytes.view_of(), std.enc.Base64.UrlNoPad)
+    let signing_input: str = "${h_b64}.${c_b64}"
+
+    let sig_res: Result<str, str> = GcalTransport.sign_rs256(sa.private_key, signing_input)
+    let sig_b64: str = match sig_res {
+        .Ok(s) => s,
+        .Err(e) => return .Err(e),
+    }
+
+    let assertion: str = "${signing_input}.${sig_b64}"
+    let body: str = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${url_encode_component(assertion)}"
+    let resp: HttpApiResponse = GcalTransport.request(
+        "POST",
+        token_uri,
+        "",
+        "application/x-www-form-urlencoded",
+        body,
+    )
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        let detail: str = if !resp.error.is_empty() { resp.error } else { resp.body }
+        return .Err("Service account token exchange failed (HTTP ${resp.status}): ${safe_slice(detail, 0u64, 220u64)}")
+    }
+    let tok: OAuthTokenResponse = std.json.decode<OAuthTokenResponse>(resp.body) catch {
+        std.json.Bad { .. } => return .Err("Failed to parse service account token response"),
+    }
+    if tok.access_token.trim().is_empty() {
+        return .Err("Token exchange response missing access_token")
+    }
+    let ttl: u64 = if tok.expires_in == 0u64 { 3500u64 } else { tok.expires_in }
+    let next_cache: GcalTokenCache = GcalTokenCache {
+        access_token: tok.access_token.clone(),
+        expires_at_ms: now_ms + ttl * 1000u64,
+    }
+    .Ok((tok.access_token, next_cache))
+}
+
+// =========================================================================
+// Two-Way Sync Reconciliation
+// =========================================================================
+
+priv fn find_ledger_by_canopy(entries: Vec<GcalLedgerEntry>, canopy_id: str) -> Option<u64> {
+    for i in 0u64..entries.len() {
+        if entries[i].canopy_id == canopy_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_ledger_by_gcal(entries: Vec<GcalLedgerEntry>, gcal_id: str) -> Option<u64> {
+    for i in 0u64..entries.len() {
+        if entries[i].gcal_id == gcal_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_gcal_index(events: Vec<GcalApiEvent>, gcal_id: str) -> Option<u64> {
+    for i in 0u64..events.len() {
+        if events[i].id == gcal_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_canopy_index(events: Vec<CalendarEvent>, canopy_id: str) -> Option<u64> {
+    for i in 0u64..events.len() {
+        if events[i].id == canopy_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn make_gcal_status(cfg: AppConfig, prev: GcalSyncStatus) -> GcalSyncStatus {
+    GcalSyncStatus {
+        enabled: cfg.gcal_enabled,
+        auth_mode: if cfg.gcal_auth_mode == "oauth2" { "oauth2" } else { "service_account" },
+        calendar_id: if cfg.gcal_calendar_id.trim().is_empty() { "primary" } else { cfg.gcal_calendar_id.trim() },
+        timezone: if cfg.gcal_timezone.trim().is_empty() { "America/Edmonton" } else { cfg.gcal_timezone.trim() },
+        auto_sync_minutes: cfg.gcal_auto_sync_minutes,
+        include_weekly: cfg.gcal_include_weekly,
+        has_credentials: gcal_has_credentials(cfg),
+        last_sync_at: prev.last_sync_at.clone(),
+        last_sync_ms: prev.last_sync_ms,
+        last_sync_ok: prev.last_sync_ok,
+        last_sync_message: prev.last_sync_message.clone(),
+        pushed_created: prev.pushed_created,
+        pushed_updated: prev.pushed_updated,
+        pulled_created: prev.pulled_created,
+        pulled_updated: prev.pulled_updated,
+        conflicts: prev.conflicts,
+    }
+}
+
+pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: GcalTokenCache) -> (GcalSyncResult, GcalTokenCache) needs { GcalTransport, std.sys.Fs, std.sys.Clock } {
+    let cal_id: str = if cfg.gcal_calendar_id.trim().is_empty() { "primary" } else { cfg.gcal_calendar_id.trim() }
+    let tz: str = if cfg.gcal_timezone.trim().is_empty() { "America/Edmonton" } else { cfg.gcal_timezone.trim() }
+    let stamp: str = now_local_stamp()
+    let now_ms: u64 = now_wall_ms()
+
+    let tok_res: Result<(str, GcalTokenCache), str> = acquire_gcal_access_token(cfg, token_cache)
+    let (access_token, next_cache): (str, GcalTokenCache) = match tok_res {
+        .Ok(pair) => pair,
+        .Err(err_msg) => {
+            let st: GcalSyncStatus = GcalSyncStatus {
+                enabled: cfg.gcal_enabled,
+                auth_mode: if cfg.gcal_auth_mode == "oauth2" { "oauth2" } else { "service_account" },
+                calendar_id: cal_id,
+                timezone: tz,
+                auto_sync_minutes: cfg.gcal_auto_sync_minutes,
+                include_weekly: cfg.gcal_include_weekly,
+                has_credentials: gcal_has_credentials(cfg),
+                last_sync_at: stamp,
+                last_sync_ms: now_ms,
+                last_sync_ok: false,
+                last_sync_message: err_msg.clone(),
+            }
+            return (GcalSyncResult { ok: false, message: err_msg, status: st }, token_cache.clone())
+        },
+    }
+
+    let auth_header: str = "Bearer ${access_token}"
+    let today: str = today_iso_date()
+    let time_min: str = "${iso_date_add_days(today, -30i64)}T00:00:00Z"
+    let time_max: str = "${iso_date_add_days(today, 365i64)}T23:59:59Z"
+    let cal_enc: str = url_encode_component(cal_id)
+    let list_url: str = "https://www.googleapis.com/calendar/v3/calendars/${cal_enc}/events?singleEvents=true&maxResults=250&timeMin=${url_encode_component(time_min)}&timeMax=${url_encode_component(time_max)}"
+
+    let list_resp: HttpApiResponse = GcalTransport.request("GET", list_url, auth_header, "", "")
+    if list_resp.status < 200u16 || list_resp.status >= 300u16 {
+        let detail: str = if !list_resp.error.is_empty() { list_resp.error } else { list_resp.body }
+        let msg: str = "Google Calendar list failed (HTTP ${list_resp.status}): ${safe_slice(detail, 0u64, 220u64)}"
+        let st: GcalSyncStatus = GcalSyncStatus {
+            enabled: cfg.gcal_enabled,
+            auth_mode: if cfg.gcal_auth_mode == "oauth2" { "oauth2" } else { "service_account" },
+            calendar_id: cal_id,
+            timezone: tz,
+            auto_sync_minutes: cfg.gcal_auto_sync_minutes,
+            include_weekly: cfg.gcal_include_weekly,
+            has_credentials: gcal_has_credentials(cfg),
+            last_sync_at: stamp,
+            last_sync_ms: now_ms,
+            last_sync_ok: false,
+            last_sync_message: msg.clone(),
+        }
+        return (GcalSyncResult { ok: false, message: msg, status: st }, next_cache)
+    }
+
+    let parsed_list: GcalEventsListResponse = std.json.decode<GcalEventsListResponse>(list_resp.body) catch {
+        std.json.Bad { .. } => {
+            let msg: str = "Failed to parse Google Calendar events response"
+            let st: GcalSyncStatus = GcalSyncStatus {
+                enabled: cfg.gcal_enabled,
+                auth_mode: if cfg.gcal_auth_mode == "oauth2" { "oauth2" } else { "service_account" },
+                calendar_id: cal_id,
+                timezone: tz,
+                auto_sync_minutes: cfg.gcal_auto_sync_minutes,
+                include_weekly: cfg.gcal_include_weekly,
+                has_credentials: gcal_has_credentials(cfg),
+                last_sync_at: stamp,
+                last_sync_ms: now_ms,
+                last_sync_ok: false,
+                last_sync_message: msg.clone(),
+            }
+            return (GcalSyncResult { ok: false, message: msg, status: st }, next_cache)
+        },
+    }
+
+    // Filter out cancelled Google events
+    let gcal_events: Vec<GcalApiEvent> = []
+    for i in 0u64..parsed_list.items.len() {
+        let item: GcalApiEvent = parsed_list.items[i].clone()
+        if item.status == "cancelled" || item.id.trim().is_empty() {
+            continue
+        }
+        gcal_events.push(move item)
+    }
+
+    // Load Canopy events (filter out weekly-only classes unless explicitly opted in)
+    let all_canopy: Vec<CalendarEvent> = load_all_events(cfg)
+    let canopy_events: Vec<CalendarEvent> = []
+    for i in 0u64..all_canopy.len() {
+        if !cfg.gcal_include_weekly && all_canopy[i].scope == "weekly" {
+            continue
+        }
+        canopy_events.push(all_canopy[i].clone())
+    }
+
+    let ledger: GcalSyncLedger = load_gcal_ledger(ledger_path, cal_id)
+    let rfc_offset: str = local_rfc3339_offset()
+
+    let pushed_created: u64 = 0u64
+    let pushed_updated: u64 = 0u64
+    let pulled_created: u64 = 0u64
+    let pulled_updated: u64 = 0u64
+    let skipped: u64 = 0u64
+    let conflicts: u64 = 0u64
+
+    // Pass 1: Canopy -> Google Calendar
+    for i in 0u64..canopy_events.len() {
+        let ev: CalendarEvent = canopy_events[i].clone()
+        let cur_canopy_fp: str = event_sync_fingerprint(ev)
+
+        match find_ledger_by_canopy(ledger.entries, ev.id) {
+            .Some(li) => {
+                let entry: GcalLedgerEntry = ledger.entries[li].clone()
+                match find_gcal_index(gcal_events, entry.gcal_id) {
+                    .Some(gi) => {
+                        let g_as_canopy: CalendarEvent = gcal_event_to_canopy(gcal_events[gi], ev.id, ev.color, ev.scope)
+                        let cur_gcal_fp: str = event_sync_fingerprint(g_as_canopy)
+                        let canopy_changed: bool = cur_canopy_fp != entry.canopy_fp
+                        let gcal_changed: bool = cur_gcal_fp != entry.gcal_fp
+
+                        if canopy_changed && !gcal_changed {
+                            let patch_url: str = "https://www.googleapis.com/calendar/v3/calendars/${cal_enc}/events/${url_encode_component(entry.gcal_id)}?sendUpdates=none"
+                            let payload: str = canopy_event_to_gcal_json(ev, tz, rfc_offset)
+                            let patch_resp: HttpApiResponse = GcalTransport.request("PATCH", patch_url, auth_header, "application/json", payload)
+                            if patch_resp.status >= 200u16 && patch_resp.status < 300u16 {
+                                let updated_g: GcalApiEvent = std.json.decode<GcalApiEvent>(patch_resp.body) catch {
+                                    std.json.Bad { .. } => gcal_events[gi].clone(),
+                                }
+                                ledger.entries[li] = GcalLedgerEntry {
+                                    canopy_id: ev.id.clone(),
+                                    gcal_id: entry.gcal_id.clone(),
+                                    canopy_fp: cur_canopy_fp.clone(),
+                                    gcal_fp: cur_canopy_fp.clone(),
+                                    gcal_updated: updated_g.updated.clone(),
+                                }
+                                gcal_events[gi] = move updated_g
+                                pushed_updated += 1u64
+                            }
+                        } else if canopy_changed && gcal_changed {
+                            conflicts += 1u64
+                        } else {
+                            skipped += 1u64
+                        }
+                    },
+                    .None => {
+                        // Mapped Google event no longer in window or deleted remotely; do not auto-delete Canopy event
+                        skipped += 1u64
+                    },
+                }
+            },
+            .None => {
+                // Check if an unmapped Google Calendar event already matches by title + date
+                let key: str = match_title_date_key(ev.title, ev.date)
+                let matched_g: Option<u64> = .None
+                for gi in 0u64..gcal_events.len() {
+                    if find_ledger_by_gcal(ledger.entries, gcal_events[gi].id) is .Some(_) {
+                        continue
+                    }
+                    let g_ev: CalendarEvent = gcal_event_to_canopy(gcal_events[gi], ev.id, ev.color, ev.scope)
+                    if match_title_date_key(g_ev.title, g_ev.date) == key {
+                        matched_g = .Some(gi)
+                        break
+                    }
+                }
+                match matched_g {
+                    .Some(gi) => {
+                        let g_ev: CalendarEvent = gcal_event_to_canopy(gcal_events[gi], ev.id, ev.color, ev.scope)
+                        ledger.entries.push(GcalLedgerEntry {
+                            canopy_id: ev.id.clone(),
+                            gcal_id: gcal_events[gi].id.clone(),
+                            canopy_fp: cur_canopy_fp.clone(),
+                            gcal_fp: event_sync_fingerprint(g_ev),
+                            gcal_updated: gcal_events[gi].updated.clone(),
+                        })
+                        skipped += 1u64
+                    },
+                    .None => {
+                        let create_url: str = "https://www.googleapis.com/calendar/v3/calendars/${cal_enc}/events?sendUpdates=none"
+                        let payload: str = canopy_event_to_gcal_json(ev, tz, rfc_offset)
+                        let post_resp: HttpApiResponse = GcalTransport.request("POST", create_url, auth_header, "application/json", payload)
+                        if post_resp.status >= 200u16 && post_resp.status < 300u16 {
+                            let created_g: GcalApiEvent = std.json.decode<GcalApiEvent>(post_resp.body) catch {
+                                std.json.Bad { .. } => GcalApiEvent {},
+                            }
+                            if !created_g.id.trim().is_empty() {
+                                ledger.entries.push(GcalLedgerEntry {
+                                    canopy_id: ev.id.clone(),
+                                    gcal_id: created_g.id.clone(),
+                                    canopy_fp: cur_canopy_fp.clone(),
+                                    gcal_fp: cur_canopy_fp.clone(),
+                                    gcal_updated: created_g.updated.clone(),
+                                })
+                                gcal_events.push(move created_g)
+                                pushed_created += 1u64
+                            }
+                        }
+                    },
+                }
+            },
+        }
+    }
+
+    // Pass 2: Google Calendar -> Canopy
+    for gi in 0u64..gcal_events.len() {
+        let g: GcalApiEvent = gcal_events[gi].clone()
+        match find_ledger_by_gcal(ledger.entries, g.id) {
+            .Some(li) => {
+                let entry: GcalLedgerEntry = ledger.entries[li].clone()
+                match find_canopy_index(canopy_events, entry.canopy_id) {
+                    .Some(ci) => {
+                        let cur_ev: CalendarEvent = canopy_events[ci].clone()
+                        let cur_canopy_fp: str = event_sync_fingerprint(cur_ev)
+                        let incoming: CalendarEvent = gcal_event_to_canopy(g, cur_ev.id, cur_ev.color, cur_ev.scope)
+                        let cur_gcal_fp: str = event_sync_fingerprint(incoming)
+                        let canopy_changed: bool = cur_canopy_fp != entry.canopy_fp
+                        let gcal_changed: bool = cur_gcal_fp != entry.gcal_fp
+
+                        if gcal_changed && !canopy_changed {
+                            let saved: Result<(), std.sys.IoError> = try save_event(cfg, incoming)
+                            if saved is .Ok(_) {
+                                ledger.entries[li] = GcalLedgerEntry {
+                                    canopy_id: incoming.id.clone(),
+                                    gcal_id: g.id.clone(),
+                                    canopy_fp: cur_gcal_fp.clone(),
+                                    gcal_fp: cur_gcal_fp.clone(),
+                                    gcal_updated: g.updated.clone(),
+                                }
+                                canopy_events[ci] = move incoming
+                                pulled_updated += 1u64
+                            }
+                        }
+                    },
+                    .None => {
+                        // Mapped Canopy event was removed locally; do not auto-delete Google Calendar event
+                        skipped += 1u64
+                    },
+                }
+            },
+            .None => {
+                let new_id: str = "evt_gcal_${sanitize_id(g.id)}"
+                let incoming: CalendarEvent = gcal_event_to_canopy(g, new_id, "#5f7282", "main")
+                if incoming.date.is_empty() {
+                    skipped += 1u64
+                    continue
+                }
+                let saved: Result<(), std.sys.IoError> = try save_event(cfg, incoming)
+                if saved is .Ok(_) {
+                    let fp: str = event_sync_fingerprint(incoming)
+                    ledger.entries.push(GcalLedgerEntry {
+                        canopy_id: new_id,
+                        gcal_id: g.id.clone(),
+                        canopy_fp: fp.clone(),
+                        gcal_fp: fp,
+                        gcal_updated: g.updated.clone(),
+                    })
+                    canopy_events.push(move incoming)
+                    pulled_created += 1u64
+                }
+            },
+        }
+    }
+
+    ledger.calendar_id = cal_id.clone()
+    ledger.last_sync_at = stamp.clone()
+    let _saved_ledger: Result<(), std.sys.IoError> = try save_gcal_ledger(ledger_path, ledger)
+
+    let summary_msg: str = "Synced Google Calendar (+${pushed_created}/~${pushed_updated} pushed, +${pulled_created}/~${pulled_updated} pulled${if conflicts > 0u64 { ", ${conflicts} conflict(s)" } else { "" }})"
+    let status: GcalSyncStatus = GcalSyncStatus {
+        enabled: cfg.gcal_enabled,
+        auth_mode: if cfg.gcal_auth_mode == "oauth2" { "oauth2" } else { "service_account" },
+        calendar_id: cal_id,
+        timezone: tz,
+        auto_sync_minutes: cfg.gcal_auto_sync_minutes,
+        include_weekly: cfg.gcal_include_weekly,
+        has_credentials: gcal_has_credentials(cfg),
+        last_sync_at: stamp,
+        last_sync_ms: now_ms,
+        last_sync_ok: true,
+        last_sync_message: summary_msg.clone(),
+        pushed_created: pushed_created,
+        pushed_updated: pushed_updated,
+        pulled_created: pulled_created,
+        pulled_updated: pulled_updated,
+        conflicts: conflicts,
+    }
+    let result: GcalSyncResult = GcalSyncResult {
+        ok: true,
+        message: summary_msg,
+        pushed_created: pushed_created,
+        pushed_updated: pushed_updated,
+        pulled_created: pulled_created,
+        pulled_updated: pulled_updated,
+        skipped: skipped,
+        conflicts: conflicts,
+        status: status,
+    }
+    (result, next_cache)
+}

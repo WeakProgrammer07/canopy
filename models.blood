@@ -113,6 +113,20 @@ pub struct AppConfig {
     pub auto_sync_minutes: u64 = 0u64,
     pub commit_message_prefix: str = "vault backup",
     pub pull_before_push: bool = true,
+    // Linked Obsidian Git vault for Daily Notes
+    pub obsidian_repo_path: str = "",
+    pub daily_notes_folder: str = "Daily",
+    // Built-in two-way Google Calendar API v3 sync
+    pub gcal_enabled: bool = false,
+    pub gcal_auth_mode: str = "service_account",
+    pub gcal_calendar_id: str = "primary",
+    pub gcal_timezone: str = "America/Edmonton",
+    pub gcal_service_account_path: str = "",
+    pub gcal_client_id: str = "",
+    pub gcal_client_secret: str = "",
+    pub gcal_refresh_token: str = "",
+    pub gcal_auto_sync_minutes: u64 = 0u64,
+    pub gcal_include_weekly: bool = false,
 }
 
 @derive(std.Json, Eq)
@@ -149,6 +163,121 @@ pub struct TimerControlRequest {
 }
 
 @derive(std.Json, Eq)
+pub struct DailyNoteLink {
+    pub target: str = "",
+    pub alias: str = "",
+    pub rel_path: str = "",
+    pub exists: bool = false,
+}
+
+@derive(std.Json, Eq)
+pub struct DailyNoteBacklink {
+    pub title: str = "",
+    pub rel_path: str = "",
+    pub snippet: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct DailyNoteSummary {
+    pub date: str = "",
+    pub title: str = "",
+    pub rel_path: str = "",
+    pub word_count: u64 = 0u64,
+    pub excerpt: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct DailyNote {
+    pub date: str = "",
+    pub title: str = "",
+    pub content: str = "",
+    pub exists: bool = false,
+    pub rel_path: str = "",
+    pub repo_name: str = "",
+    pub using_obsidian_repo: bool = false,
+    pub wikilinks: Vec<DailyNoteLink> = [],
+    pub backlinks: Vec<DailyNoteBacklink> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct DailyNotesIndex {
+    pub using_obsidian_repo: bool = false,
+    pub repo_path: str = "",
+    pub daily_notes_folder: str = "Daily",
+    pub notes: Vec<DailyNoteSummary> = [],
+    pub git_status: GitStatus = GitStatus {},
+}
+
+@derive(std.Json, Eq)
+pub struct ObsidianNotePreview {
+    pub title: str = "",
+    pub rel_path: str = "",
+    pub content: str = "",
+    pub exists: bool = false,
+}
+
+@derive(std.Json)
+pub struct DailyNoteSaveRequest {
+    pub content: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct GcalSyncStatus {
+    pub enabled: bool = false,
+    pub auth_mode: str = "service_account",
+    pub calendar_id: str = "primary",
+    pub timezone: str = "America/Edmonton",
+    pub auto_sync_minutes: u64 = 0u64,
+    pub include_weekly: bool = false,
+    pub has_credentials: bool = false,
+    pub last_sync_at: str = "",
+    pub last_sync_ms: u64 = 0u64,
+    pub last_sync_ok: bool = true,
+    pub last_sync_message: str = "Not configured",
+    pub pushed_created: u64 = 0u64,
+    pub pushed_updated: u64 = 0u64,
+    pub pulled_created: u64 = 0u64,
+    pub pulled_updated: u64 = 0u64,
+    pub conflicts: u64 = 0u64,
+}
+
+@derive(std.Json, Eq)
+pub struct GcalSyncResult {
+    pub ok: bool = false,
+    pub message: str = "",
+    pub pushed_created: u64 = 0u64,
+    pub pushed_updated: u64 = 0u64,
+    pub pulled_created: u64 = 0u64,
+    pub pulled_updated: u64 = 0u64,
+    pub skipped: u64 = 0u64,
+    pub conflicts: u64 = 0u64,
+    pub status: GcalSyncStatus = GcalSyncStatus {},
+}
+
+@derive(std.Json, Eq)
+pub struct GcalLedgerEntry {
+    pub canopy_id: str = "",
+    pub gcal_id: str = "",
+    pub canopy_fp: str = "",
+    pub gcal_fp: str = "",
+    pub gcal_updated: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct GcalSyncLedger {
+    pub version: u64 = 1u64,
+    pub calendar_id: str = "primary",
+    pub last_sync_at: str = "",
+    pub entries: Vec<GcalLedgerEntry> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct GcalTokenCache {
+    pub access_token: str = "",
+    pub expires_at_ms: u64 = 0u64,
+}
+
+@derive(std.Json, Eq)
 pub struct WorkspaceSnapshot {
     pub config: AppConfig,
     pub tasks: Vec<TaskItem>,
@@ -158,6 +287,8 @@ pub struct WorkspaceSnapshot {
     pub pomodoro_sessions: Vec<PomodoroSession>,
     pub timer: TimerState,
     pub git_status: GitStatus,
+    pub obsidian_git_status: GitStatus = GitStatus {},
+    pub gcal_status: GcalSyncStatus = GcalSyncStatus {},
     pub server_date: str = "",
     pub revision: u64 = 0u64,
 }
@@ -229,6 +360,19 @@ pub struct ConfigUpdateRequest {
     pub pull_before_push: bool = true,
     pub remote_url: str = "",
     pub init_if_missing: bool = true,
+    pub obsidian_repo_path: str = "",
+    pub daily_notes_folder: str = "Daily",
+    pub gcal_enabled: bool = false,
+    pub gcal_auth_mode: str = "service_account",
+    pub gcal_calendar_id: str = "primary",
+    pub gcal_timezone: str = "America/Edmonton",
+    pub gcal_service_account_path: str = "",
+    pub gcal_client_id: str = "",
+    pub gcal_client_secret: str = "",
+    pub gcal_refresh_token: str = "",
+    pub gcal_auto_sync_minutes: u64 = 0u64,
+    pub gcal_include_weekly: bool = false,
+    pub gcal_clear_credentials: bool = false,
 }
 
 @derive(std.Json)

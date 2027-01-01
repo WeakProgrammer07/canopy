@@ -1,0 +1,509 @@
+namespace canopy
+
+// =========================================================================
+// Daily Notes & Linked Obsidian Git Vault Support
+// =========================================================================
+
+pub fn is_valid_iso_date(date: str) -> bool {
+    let trimmed: str = date.trim()
+    if trimmed.len() != 10u64 {
+        return false
+    }
+    if trimmed.byte(4u64) != 45u8 || trimmed.byte(7u64) != 45u8 {
+        return false
+    }
+    let parsed: Result<std.time.Date, std.Malformed> = try std.time.parse_date(trimmed)
+    match parsed {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+pub fn has_obsidian_repo(cfg: AppConfig) -> bool {
+    !cfg.obsidian_repo_path.trim().is_empty()
+}
+
+pub fn notes_repo_root(cfg: AppConfig) -> str {
+    let obs: str = cfg.obsidian_repo_path.trim()
+    if !obs.is_empty() {
+        obs
+    } else {
+        vault_root(cfg)
+    }
+}
+
+pub fn daily_notes_folder_clean(cfg: AppConfig) -> str {
+    let clean: str = sanitize_subfolder(cfg.daily_notes_folder)
+    if clean.is_empty() && !has_obsidian_repo(cfg) {
+        "daily"
+    } else {
+        clean
+    }
+}
+
+pub fn daily_notes_dir(cfg: AppConfig) -> str {
+    let root: str = notes_repo_root(cfg)
+    let folder: str = daily_notes_folder_clean(cfg)
+    if folder.is_empty() {
+        root
+    } else {
+        std.path.join(root, folder)
+    }
+}
+
+pub fn daily_note_rel_path(cfg: AppConfig, date: str) -> str {
+    let folder: str = daily_notes_folder_clean(cfg)
+    if folder.is_empty() {
+        "${date}.md"
+    } else {
+        "${folder}/${date}.md"
+    }
+}
+
+pub fn daily_note_abs_path(cfg: AppConfig, date: str) -> str {
+    std.path.join(daily_notes_dir(cfg), "${date}.md")
+}
+
+pub fn repo_display_name(repo_path: str) -> str {
+    let norm: str = repo_path.trim().replace("\\", "/")
+    let end: u64 = norm.len()
+    while end > 0u64 && norm.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    let trimmed: str = safe_slice(norm, 0u64, end)
+    if trimmed.is_empty() {
+        return "Vault"
+    }
+    let parts: Vec<str> = trimmed.split("/")
+    if parts.len() == 0u64 {
+        return "Vault"
+    }
+    let last: str = parts[parts.len() - 1u64].trim()
+    if last.is_empty() { "Vault" } else { last }
+}
+
+priv fn should_skip_vault_dir(name: str) -> bool {
+    name == ".git"
+        || name == ".obsidian"
+        || name == ".trash"
+        || name == ".claude"
+        || name == ".copilot"
+        || name == ".opencode"
+        || name == "node_modules"
+        || name.starts_with(".")
+}
+
+priv fn collect_vault_md_files(root: str, rel_prefix: str, mut out: Vec<str>, depth: u64) needs { std.sys.Fs } {
+    if depth > 6u64 || out.len() >= 1500u64 {
+        return
+    }
+    let dir_path: str = if rel_prefix.is_empty() { root.clone() } else { std.path.join(root, rel_prefix) }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir_path) catch {
+        std.sys.IoError { .. } => return,
+    }
+    for i in 0u64..entries.len() {
+        if out.len() >= 1500u64 {
+            return
+        }
+        let name: str = entries[i].name.clone()
+        if should_skip_vault_dir(name) {
+            continue
+        }
+        let rel: str = if rel_prefix.is_empty() { name.clone() } else { "${rel_prefix}/${name}" }
+        match entries[i].kind {
+            std.sys.FileKind.Dir => {
+                collect_vault_md_files(root, rel, mut out, depth + 1u64)
+            },
+            std.sys.FileKind.File => {
+                if name.ends_with(".md") {
+                    out.push(rel)
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn strip_md_ext(path: str) -> str {
+    if path.ends_with(".md") && path.len() >= 3u64 {
+        safe_slice(path, 0u64, path.len() - 3u64)
+    } else {
+        path.clone()
+    }
+}
+
+priv fn basename_no_ext(rel_path: str) -> str {
+    let parts: Vec<str> = rel_path.replace("\\", "/").split("/")
+    let last: str = if parts.len() > 0u64 { parts[parts.len() - 1u64].clone() } else { rel_path.clone() }
+    strip_md_ext(last)
+}
+
+pub fn extract_raw_wikilinks(content: str) -> Vec<DailyNoteLink> {
+    let links: Vec<DailyNoteLink> = []
+    let seen: Vec<str> = []
+    let n: u64 = content.len()
+    let i: u64 = 0u64
+
+    while i + 3u64 < n {
+        if content.byte(i) == 91u8 && content.byte(i + 1u64) == 91u8 {
+            // Find matching "]]" before any newline
+            let j: u64 = i + 2u64
+            let found_end: bool = false
+            while j + 1u64 < n {
+                let b: u8 = content.byte(j)
+                if b == 10u8 || b == 13u8 {
+                    break
+                }
+                if b == 93u8 && content.byte(j + 1u64) == 93u8 {
+                    found_end = true
+                    break
+                }
+                j += 1u64
+            }
+            if found_end && j > i + 2u64 {
+                let inner: str = safe_slice(content, i + 2u64, j).trim()
+                let target_part: str = inner.clone()
+                let alias_part: str = ""
+                let pipe_res: Result<u64, std.NotFound> = try inner.find("|")
+                if pipe_res is .Ok(pipe_idx) {
+                    target_part = safe_slice(inner, 0u64, pipe_idx).trim()
+                    alias_part = safe_slice(inner, pipe_idx + 1u64, inner.len()).trim()
+                }
+                // Strip #heading fragment when resolving target file
+                let file_target: str = target_part.clone()
+                let hash_res: Result<u64, std.NotFound> = try target_part.find("#")
+                if hash_res is .Ok(hash_idx) {
+                    file_target = safe_slice(target_part, 0u64, hash_idx).trim()
+                }
+                if !file_target.is_empty() {
+                    let key: str = std.text.ascii_lower_str(file_target)
+                    let already: bool = for s in 0u64..seen.len() {
+                        if seen[s] == key {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !already {
+                        seen.push(key)
+                        links.push(DailyNoteLink {
+                            target: file_target.clone(),
+                            alias: if alias_part.is_empty() { file_target } else { alias_part },
+                            rel_path: "",
+                            exists: false,
+                        })
+                    }
+                }
+                i = j + 2u64
+                continue
+            }
+        }
+        i += 1u64
+    }
+    links
+}
+
+priv fn resolve_wikilink_in_files(vault_files: Vec<str>, target: str) -> Option<str> {
+    let clean: str = target.trim().replace("\\", "/")
+    if clean.is_empty() {
+        return .None
+    }
+    let clean_no_ext: str = strip_md_ext(clean)
+    let target_lower: str = std.text.ascii_lower_str(clean_no_ext)
+
+    // Pass 1: exact relative path match (case-insensitive)
+    for i in 0u64..vault_files.len() {
+        let rel_no_ext: str = strip_md_ext(vault_files[i])
+        if std.text.ascii_lower_str(rel_no_ext) == target_lower {
+            return .Some(vault_files[i].clone())
+        }
+    }
+    // Pass 2: Obsidian shortest-name basename match
+    for i in 0u64..vault_files.len() {
+        let base: str = basename_no_ext(vault_files[i])
+        if std.text.ascii_lower_str(base) == target_lower {
+            return .Some(vault_files[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn line_mentions_note(line: str, date: str, rel_no_ext: str) -> bool {
+    let lower_line: str = std.text.ascii_lower_str(line)
+    let d_lower: str = std.text.ascii_lower_str(date)
+    let r_lower: str = std.text.ascii_lower_str(rel_no_ext)
+
+    if lower_line.contains("[[${d_lower}]]")
+        || lower_line.contains("[[${d_lower}|")
+        || lower_line.contains("[[${d_lower}#") {
+        return true
+    }
+    if !r_lower.is_empty() && r_lower != d_lower {
+        if lower_line.contains("[[${r_lower}]]")
+            || lower_line.contains("[[${r_lower}|")
+            || lower_line.contains("[[${r_lower}#") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_daily_backlinks(root: str, vault_files: Vec<str>, date: str, daily_rel: str) -> Vec<DailyNoteBacklink> needs { std.sys.Fs } {
+    let out: Vec<DailyNoteBacklink> = []
+    let daily_no_ext: str = strip_md_ext(daily_rel)
+    let daily_lower: str = std.text.ascii_lower_str(daily_rel)
+
+    for i in 0u64..vault_files.len() {
+        if out.len() >= 40u64 {
+            break
+        }
+        let rel: str = vault_files[i].clone()
+        if std.text.ascii_lower_str(rel) == daily_lower {
+            continue
+        }
+        let full: str = std.path.join(root, rel)
+        let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        if raw_bytes.len() > 262_144u64 {
+            continue
+        }
+        let text: str = std.text.from_utf8_lossy(raw_bytes)
+        if !text.contains("[[") {
+            continue
+        }
+        let lines: Vec<str> = text.replace("\r\n", "\n").lines()
+        for li in 0u64..lines.len() {
+            if line_mentions_note(lines[li], date, daily_no_ext) {
+                let snip: str = lines[li].trim()
+                let short_snip: str = if snip.len() > 140u64 {
+                    "${safe_slice(snip, 0u64, 140u64)}..."
+                } else {
+                    snip
+                }
+                out.push(DailyNoteBacklink {
+                    title: basename_no_ext(rel),
+                    rel_path: rel.clone(),
+                    snippet: short_snip,
+                })
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn count_words(text: str) -> u64 {
+    let count: u64 = 0u64
+    let in_word: bool = false
+    for i in 0u64..text.len() {
+        let b: u8 = text.byte(i)
+        let is_ws: bool = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if is_ws {
+            in_word = false
+        } else if !in_word {
+            count += 1u64
+            in_word = true
+        }
+    }
+    count
+}
+
+priv fn note_excerpt(content: str) -> str {
+    let lines: Vec<str> = content.replace("\r\n", "\n").lines()
+    let in_fm: bool = false
+    for i in 0u64..lines.len() {
+        let trimmed: str = lines[i].trim()
+        if i == 0u64 && trimmed == "---" {
+            in_fm = true
+            continue
+        }
+        if in_fm {
+            if trimmed == "---" {
+                in_fm = false
+            }
+            continue
+        }
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        return if trimmed.len() > 110u64 {
+            "${safe_slice(trimmed, 0u64, 110u64)}..."
+        } else {
+            trimmed
+        }
+    }
+    ""
+}
+
+pub fn load_daily_note(cfg: AppConfig, date: str) -> DailyNote needs { std.sys.Fs } fails { std.Malformed } {
+    let clean_date: str = date.trim()
+    if !is_valid_iso_date(clean_date) {
+        fail std.Malformed { at: 0u64 }
+    }
+    let root: str = notes_repo_root(cfg)
+    let rel: str = daily_note_rel_path(cfg, clean_date)
+    let full: str = daily_note_abs_path(cfg, clean_date)
+    let exists: bool = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+    let content: str = if exists {
+        let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+            std.sys.IoError { .. } => [],
+        }
+        std.text.from_utf8_lossy(raw_bytes)
+    } else {
+        "# ${clean_date}\n\n"
+    }
+
+    let vault_files: Vec<str> = []
+    let root_exists: bool = std.sys.Fs.exists(root) catch { std.sys.IoError { .. } => false }
+    if root_exists {
+        collect_vault_md_files(root, "", mut vault_files, 0u64)
+    }
+
+    let raw_links: Vec<DailyNoteLink> = extract_raw_wikilinks(content)
+    let resolved_links: Vec<DailyNoteLink> = []
+    for i in 0u64..raw_links.len() {
+        let item: DailyNoteLink = raw_links[i].clone()
+        match resolve_wikilink_in_files(vault_files, item.target) {
+            .Some(found_rel) => {
+                item.rel_path = found_rel
+                item.exists = true
+            },
+            .None => {},
+        }
+        resolved_links.push(move item)
+    }
+
+    let backlinks: Vec<DailyNoteBacklink> = if root_exists {
+        find_daily_backlinks(root, vault_files, clean_date, rel)
+    } else {
+        []
+    }
+
+    DailyNote {
+        date: clean_date.clone(),
+        title: clean_date,
+        content: content,
+        exists: exists,
+        rel_path: rel,
+        repo_name: repo_display_name(root),
+        using_obsidian_repo: has_obsidian_repo(cfg),
+        wikilinks: move resolved_links,
+        backlinks: move backlinks,
+    }
+}
+
+pub fn save_daily_note(cfg: AppConfig, date: str, content: str) -> DailyNote needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let clean_date: str = date.trim()
+    if !is_valid_iso_date(clean_date) {
+        fail std.Malformed { at: 0u64 }
+    }
+    let dir: str = daily_notes_dir(cfg)
+    std.sys.Fs.make_dir_all(dir)?
+    let full: str = daily_note_abs_path(cfg, clean_date)
+    let normalized: str = content.replace("\r\n", "\n")
+    std.sys.write_text(full, normalized)?
+    load_daily_note(cfg, clean_date)?
+}
+
+pub fn list_daily_notes(cfg: AppConfig) -> Vec<DailyNoteSummary> needs { std.sys.Fs } {
+    let dir: str = daily_notes_dir(cfg)
+    let exists: bool = std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return []
+    }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => return [],
+    }
+    let summaries: Vec<DailyNoteSummary> = []
+    for i in 0u64..entries.len() {
+        let name: str = entries[i].name.clone()
+        if !name.ends_with(".md") {
+            continue
+        }
+        let stem: str = strip_md_ext(name)
+        if !is_valid_iso_date(stem) {
+            continue
+        }
+        let full: str = std.path.join(dir, name)
+        let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        let text: str = std.text.from_utf8_lossy(raw_bytes)
+        summaries.push(DailyNoteSummary {
+            date: stem.clone(),
+            title: stem.clone(),
+            rel_path: daily_note_rel_path(cfg, stem),
+            word_count: count_words(text),
+            excerpt: note_excerpt(text),
+        })
+    }
+
+    // Sort newest date first (ISO dates sort lexicographically)
+    for a in 0u64..summaries.len() {
+        let b: u64 = a + 1u64
+        while b < summaries.len() {
+            if summaries[b].date > summaries[a].date {
+                let tmp: DailyNoteSummary = summaries[a].clone()
+                summaries[a] = summaries[b].clone()
+                summaries[b] = move tmp
+            }
+            b += 1u64
+        }
+    }
+    summaries
+}
+
+pub fn load_obsidian_note_preview(cfg: AppConfig, raw_rel_path: str) -> ObsidianNotePreview needs { std.sys.Fs } {
+    let clean: str = sanitize_subfolder(raw_rel_path)
+    if clean.is_empty() || !clean.ends_with(".md") {
+        return ObsidianNotePreview {
+            title: clean.clone(),
+            rel_path: clean,
+            content: "",
+            exists: false,
+        }
+    }
+    let root: str = notes_repo_root(cfg)
+    let full: str = std.path.join(root, clean)
+    let exists: bool = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return ObsidianNotePreview {
+            title: basename_no_ext(clean),
+            rel_path: clean,
+            content: "",
+            exists: false,
+        }
+    }
+    let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+        std.sys.IoError { .. } => return ObsidianNotePreview {
+            title: basename_no_ext(clean),
+            rel_path: clean,
+            content: "",
+            exists: false,
+        },
+    }
+    ObsidianNotePreview {
+        title: basename_no_ext(clean),
+        rel_path: clean,
+        content: std.text.from_utf8_lossy(raw_bytes),
+        exists: true,
+    }
+}
+
+pub fn obsidian_git_app_config(cfg: AppConfig) -> AppConfig {
+    AppConfig {
+        repo_path: cfg.obsidian_repo_path.trim(),
+        subfolder: sanitize_subfolder(cfg.daily_notes_folder),
+        auto_sync_minutes: 0u64,
+        commit_message_prefix: "daily notes",
+        pull_before_push: cfg.pull_before_push,
+    }
+}
+
+pub fn inspect_obsidian_git_status(cfg: AppConfig, sync_rec: SyncRecord) -> GitStatus needs { std.sys.Process, std.sys.Fs } {
+    if !has_obsidian_repo(cfg) {
+        return GitStatus {}
+    }
+    inspect_git_status(obsidian_git_app_config(cfg), sync_rec)
+}
