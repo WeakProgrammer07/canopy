@@ -502,7 +502,7 @@ pub fn save_handwriting_sketch(cfg: AppConfig, req: HandwritingSaveRequest) -> H
     }
 
     let full_path: str = std.path.join(attach_dir, filename)
-    let w: Result<(), std.sys.IoError> = try std.sys.Fs.write(full_path, decoded)
+    let w: Result<(), std.sys.IoError> = try std.sys.Fs.write_atomic(full_path, decoded)
     if w is .Err(e) {
         return HandwritingSaveResponse {
             ok: false,

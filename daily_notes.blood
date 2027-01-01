@@ -402,7 +402,7 @@ pub fn save_daily_note(cfg: AppConfig, date: str, content: str) -> DailyNote nee
     std.sys.Fs.make_dir_all(dir)?
     let full: str = daily_note_abs_path(cfg, clean_date)
     let normalized: str = content.replace("\r\n", "\n")
-    std.sys.write_text(full, normalized)?
+    write_text_atomic(full, normalized)?
     load_daily_note(cfg, clean_date)?
 }
 

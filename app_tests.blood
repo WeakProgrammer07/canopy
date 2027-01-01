@@ -899,3 +899,48 @@ test "handwriting OCR markdown cleanup and HTTP endpoint (Ollama, OpenAI, Gemini
         }
     }
 }
+
+test "atomic writes replace files without leaving temp files and persist vault data" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-atomic-")?
+        defer { tmp.close() ?? () }
+
+        let target: str = std.path.join(tmp.path(), "note.md")
+        write_text_atomic(target, "first version")?
+        assert std.sys.Fs.read_text(target)? == "first version"
+
+        // Overwrite replaces content completely (no partial/append behaviour)
+        write_text_atomic(target, "v2")?
+        assert std.sys.Fs.read_text(target)? == "v2"
+
+        // A failed write (missing parent dir) leaves any existing file untouched
+        let bad: Result<(), std.sys.IoError> = try write_text_atomic(std.path.join(tmp.path(), "missing/dir/x.md"), "nope")
+        assert bad is .Err(_)
+        assert std.sys.Fs.read_text(target)? == "v2"
+
+        // No sibling temp files remain in the directory
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(tmp.path())?
+        assert entries.len() == 1u64
+
+        // Vault saves go through the atomic path and round-trip
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        std.sys.Fs.make_dir_all(repo_dir)?
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            subfolder: "",
+            auto_sync_minutes: 0u64,
+            commit_message_prefix: "vault backup",
+            pull_before_push: true,
+        }
+        seed_vault_if_empty(cfg)?
+        let tasks: Vec<TaskItem> = [TaskItem { id: "t_atomic", title: "Atomic task" }]
+        save_all_tasks(cfg, tasks)?
+        let loaded: Vec<TaskItem> = load_all_tasks(cfg)
+        assert loaded.len() == 1u64
+        assert loaded[0u64].title == "Atomic task"
+        let vault_entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(repo_dir)?
+        for i in 0u64..vault_entries.len() {
+            assert !vault_entries[i].name.contains(".tmp")
+        }
+    }
+}
