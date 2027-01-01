@@ -152,10 +152,15 @@ const state = {
     size: 3.2,
     paper: 'ruled',
     pencilOnly: false,
+    autoPalmDetected: false,
     height: 460,
     strokes: [],
     activeStroke: null,
     activePointerId: null,
+    activePointerType: null,
+    activeStrokeStartedAt: 0,
+    activeTouchIds: new Set(),
+    lastPenTime: 0,
     converting: false,
   },
 
@@ -2654,6 +2659,38 @@ function setupHandwriteCanvas() {
   const canvas = document.getElementById('handwrite-canvas');
   if (!canvas) return;
 
+  const palmCheckbox = document.getElementById('hw-pencil-only');
+  const palmLabel = document.getElementById('hw-palm-label');
+  const updatePalmLabel = () => {
+    if (!palmLabel) return;
+    if (state.hw.pencilOnly && state.hw.autoPalmDetected) {
+      palmLabel.textContent = 'Palm rejection (Pencil)';
+    } else {
+      palmLabel.textContent = 'Palm rejection';
+    }
+  };
+
+  // Prevent iOS/iPadOS Safari from turning resting-palm + Pencil contacts into scroll/zoom/selection gestures
+  const blockTouchGesture = (e) => {
+    if (e.cancelable) e.preventDefault();
+  };
+  canvas.addEventListener('touchstart', blockTouchGesture, { passive: false });
+  canvas.addEventListener('touchmove', blockTouchGesture, { passive: false });
+  canvas.addEventListener('gesturestart', blockTouchGesture, { passive: false });
+
+  const isLikelyPalmTouch = (e) => {
+    if (e.pointerType !== 'touch') return false;
+    // Large contact area (palm/wrist/side of hand) vs fingertip (~12-25px)
+    const w = typeof e.width === 'number' ? e.width : 0;
+    const h = typeof e.height === 'number' ? e.height : 0;
+    if (w > 34 || h > 34) return true;
+    // Touch immediately after or during pen use is almost always a resting hand
+    if (state.hw.lastPenTime > 0 && Date.now() - state.hw.lastPenTime < 1500) return true;
+    // Multiple simultaneous touch contacts (resting palm + fingers)
+    if (state.hw.activeTouchIds.size >= 1) return true;
+    return false;
+  };
+
   const getPoint = (e) => {
     const rect = canvas.getBoundingClientRect();
     const rawP = typeof e.pressure === 'number' && e.pressure > 0 ? e.pressure : 0.5;
@@ -2666,14 +2703,62 @@ function setupHandwriteCanvas() {
 
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    if (state.hw.pencilOnly && e.pointerType === 'touch') return;
+
+    if (e.pointerType === 'touch') {
+      // Never let a resting hand interrupt or block an active Apple Pencil stroke
+      if (state.hw.activePointerType === 'pen') {
+        state.hw.activeTouchIds.add(e.pointerId);
+        e.preventDefault();
+        return;
+      }
+      if (state.hw.pencilOnly || isLikelyPalmTouch(e)) {
+        state.hw.activeTouchIds.add(e.pointerId);
+        // If a prior touch stroke just began (<350ms ago) and a second contact landed (palm), cancel the smudge
+        if (state.hw.activeStroke && state.hw.activePointerType === 'touch' && (Date.now() - state.hw.activeStrokeStartedAt) < 350) {
+          state.hw.activeStroke = null;
+          state.hw.activePointerId = null;
+          state.hw.activePointerType = null;
+          resizeAndRedrawHandwriteCanvas();
+        }
+        e.preventDefault();
+        return;
+      }
+      state.hw.activeTouchIds.add(e.pointerId);
+    }
+
+    if (e.pointerType === 'pen') {
+      state.hw.lastPenTime = Date.now();
+      // Auto-enable palm rejection as soon as an Apple Pencil / stylus is detected
+      if (!state.hw.pencilOnly) {
+        state.hw.pencilOnly = true;
+        state.hw.autoPalmDetected = true;
+        if (palmCheckbox) palmCheckbox.checked = true;
+        updatePalmLabel();
+      }
+      // If a palm touch landed just before the Pencil tip, discard the palm stroke immediately
+      if (state.hw.activeStroke && state.hw.activePointerType === 'touch') {
+        state.hw.activeStroke = null;
+        state.hw.activePointerId = null;
+        state.hw.activePointerType = null;
+      }
+      // Also pop a tiny accidental palm dot committed within the last 450ms
+      const lastCommitted = state.hw.strokes[state.hw.strokes.length - 1];
+      if (lastCommitted && lastCommitted.fromTouch && (Date.now() - lastCommitted.ts) < 450 && lastCommitted.points.length < 10) {
+        state.hw.strokes.pop();
+      }
+    }
+
     e.preventDefault();
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     state.hw.activePointerId = e.pointerId;
+    state.hw.activePointerType = e.pointerType;
+    state.hw.activeStrokeStartedAt = Date.now();
     const tool = e.pointerType === 'pen' && e.buttons === 32 ? 'eraser' : state.hw.tool;
     state.hw.activeStroke = {
       tool,
       size: state.hw.size,
+      fromTouch: e.pointerType === 'touch',
+      ts: Date.now(),
       points: [getPoint(e)],
     };
     resizeAndRedrawHandwriteCanvas();
@@ -2681,6 +2766,17 @@ function setupHandwriteCanvas() {
 
   canvas.addEventListener('pointermove', (e) => {
     if (!state.hw.activeStroke || e.pointerId !== state.hw.activePointerId) return;
+    // If a touch stroke suddenly expands into a large palm contact mid-stroke, drop it
+    if (e.pointerType === 'touch' && ((e.width || 0) > 36 || (e.height || 0) > 36)) {
+      state.hw.activeStroke = null;
+      state.hw.activePointerId = null;
+      state.hw.activePointerType = null;
+      resizeAndRedrawHandwriteCanvas();
+      return;
+    }
+    if (e.pointerType === 'pen') {
+      state.hw.lastPenTime = Date.now();
+    }
     e.preventDefault();
     const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
     const samples = coalesced.length > 0 ? coalesced : [e];
@@ -2696,12 +2792,20 @@ function setupHandwriteCanvas() {
   });
 
   const finishStroke = (e) => {
+    if (e.pointerType === 'touch') {
+      state.hw.activeTouchIds.delete(e.pointerId);
+    }
     if (!state.hw.activeStroke || e.pointerId !== state.hw.activePointerId) return;
+    if (e.pointerType === 'pen') {
+      state.hw.lastPenTime = Date.now();
+    }
     if (state.hw.activeStroke.points.length > 0) {
+      state.hw.activeStroke.ts = Date.now();
       state.hw.strokes.push(state.hw.activeStroke);
     }
     state.hw.activeStroke = null;
     state.hw.activePointerId = null;
+    state.hw.activePointerType = null;
     resizeAndRedrawHandwriteCanvas();
   };
 
@@ -2741,9 +2845,13 @@ function setupHandwriteCanvas() {
       }
     });
   }
-  document.getElementById('hw-pencil-only').addEventListener('change', (e) => {
-    state.hw.pencilOnly = e.target.checked;
-  });
+  if (palmCheckbox) {
+    palmCheckbox.addEventListener('change', (e) => {
+      state.hw.pencilOnly = e.target.checked;
+      state.hw.autoPalmDetected = false;
+      updatePalmLabel();
+    });
+  }
   document.getElementById('btn-hw-undo').addEventListener('click', () => {
     state.hw.strokes.pop();
     resizeAndRedrawHandwriteCanvas();
