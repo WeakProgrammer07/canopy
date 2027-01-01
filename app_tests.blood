@@ -624,7 +624,7 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
                     id: "holiday_canada_day",
                     status: "confirmed",
                     summary: "Canada Day",
-                    description: "",
+                    description: "Public holiday boilerplate description",
                     updated: "2027-01-01T00:00:00Z",
                     start: GcalEventTime { date: "2027-07-01" },
                     end: GcalEventTime { date: "2027-07-02" },
@@ -667,6 +667,7 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
             let ro_ev: CalendarEvent = find_event_by_id_test(cfg, "evt_gcal_ro_holiday_canada_day")?
             assert ro_ev.scope == "readonly"
             assert ro_ev.color == "#78756e"
+            assert ro_ev.notes.is_empty()
             let remote_count: u64 = std.sync.Shared.with_mutex(mock_box, { mut m => m.events.len() })
             assert remote_count == 2u64
 

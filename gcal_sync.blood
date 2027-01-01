@@ -971,6 +971,7 @@ pub fn run_gcal_two_way_sync(cfg: AppConfig, ledger_path: str, token_cache: Gcal
                 }
                 let ev_id: str = "evt_gcal_ro_${sanitize_id(rg.id)}"
                 let incoming: CalendarEvent = gcal_event_to_canopy(rg, ev_id, "#78756e", "readonly")
+                incoming.notes = ""
                 if incoming.date.is_empty() {
                     continue
                 }
