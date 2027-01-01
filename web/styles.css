@@ -1230,37 +1230,7 @@ button {
   display: none;
 }
 
-/* Week Grid */
-.week-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-}
-
-.week-col {
-  min-height: 360px;
-  padding: 10px 7px;
-  border-inline-end: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  cursor: pointer;
-}
-
-.week-col:last-child {
-  border-inline-end: none;
-}
-
-.week-col.is-selected {
-  background: var(--accent-soft);
-}
-
-.week-head {
-  text-align: center;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
-}
-
+/* Weekly Header Typography */
 .week-day {
   font-size: 0.73rem;
   color: var(--muted);
@@ -1270,40 +1240,6 @@ button {
   font-size: 1rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-
-/* Weekly Layout Toggle (Columns / Timeline) */
-.weekly-layout-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--subtle);
-}
-
-.layout-chip {
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.78rem;
-  font-weight: 500;
-  padding: 4px 9px;
-  min-block-size: 26px;
-  cursor: pointer;
-}
-
-.layout-chip:hover {
-  color: var(--text);
-}
-
-.layout-chip.is-active {
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  font-weight: 600;
 }
 
 /* Weekly Hourly Time-Grid */
@@ -3008,24 +2944,6 @@ dialog.modal::backdrop {
     justify-content: center;
     flex-wrap: wrap;
     margin-top: 2px;
-  }
-
-  .week-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .week-col {
-    min-height: auto;
-    border-inline-end: none;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .week-head {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    text-align: start;
-    padding-bottom: 4px;
   }
 
   .field-grid-2, .field-grid-3 {

@@ -147,9 +147,6 @@ const state = {
   notesIndex: null,
   noteDirty: false,
   noteSaveTimer: null,
-  weeklyLayout: (() => {
-    try { return localStorage.getItem('canopy-weekly-layout') === 'timeline' ? 'timeline' : 'columns'; } catch (_) { return 'columns'; }
-  })(),
   hw: {
     tool: 'pen',
     size: 3.2,
@@ -1232,10 +1229,6 @@ function renderWeekly() {
   const today = todayPlainIso();
   const cursorIso = state.weeklyCursor || today;
 
-  for (const btn of document.querySelectorAll('[data-weekly-layout]')) {
-    btn.classList.toggle('is-active', btn.dataset.weeklyLayout === state.weeklyLayout);
-  }
-
   board.innerHTML = '';
 
   const startOffset = weekdayOfIso(cursorIso);
@@ -1243,69 +1236,7 @@ function renderWeekly() {
   const weekEnd = addDaysIso(weekStart, 6);
   label.textContent = `${formatShortDate(weekStart)} - ${formatShortDate(weekEnd)}`;
 
-  if (state.weeklyLayout === 'timeline') {
-    renderWeeklyTimeline(board, weekStart, today);
-    return;
-  }
-
-  const grid = document.createElement('div');
-  grid.className = 'week-grid';
-  for (let i = 0; i < 7; i++) {
-    const iso = addDaysIso(weekStart, i);
-    const d = parsePlainDate(iso);
-    const col = document.createElement('div');
-    col.className = `week-col${iso === today ? ' is-today' : ''}${iso === state.selectedDate ? ' is-selected' : ''}`;
-    col.tabIndex = 0;
-    col.setAttribute('aria-label', `${WEEKDAY_LONG[i]}, ${MONTH_NAMES[d.month - 1]} ${d.day}, ${d.year}`);
-    const selectDay = () => {
-      state.selectedDate = iso;
-      renderWeekly();
-      renderDayPane('weekly');
-    };
-    col.addEventListener('click', selectDay);
-    col.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        selectDay();
-      }
-    });
-
-    const head = document.createElement('div');
-    head.className = 'week-head';
-    head.innerHTML = `<div class="week-day">${WEEKDAY_SHORT[i]}</div><div class="week-num">${d.day}</div>`;
-    col.appendChild(head);
-
-    const { tasks, events } = getItemsForDate(iso, { includeWeekly: true });
-    for (const ev of events) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'cal-entry';
-      btn.innerHTML = `<span class="cal-dot" style="background:${escapeHtml(ev.color || '#5c7461')}"></span><span class="cal-entry-text">${escapeHtml(ev.start_time && !ev.all_day ? `${ev.start_time} ${ev.title}` : ev.title)}</span>`;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        state.selectedDate = iso;
-        renderDayPane('weekly');
-        openEventDialog(ev);
-      });
-      col.appendChild(btn);
-    }
-    for (const t of tasks) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `cal-entry${t.done ? ' is-done' : ''}`;
-      const label = t.due_time ? `${t.due_time} ${t.title}` : t.title;
-      btn.innerHTML = `<span class="cal-box"></span><span class="cal-entry-text">${escapeHtml(label)}</span>`;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        state.selectedDate = iso;
-        renderDayPane('weekly');
-        openTaskDialog(t);
-      });
-      col.appendChild(btn);
-    }
-    grid.appendChild(col);
-  }
-  board.appendChild(grid);
+  renderWeeklyTimeline(board, weekStart, today);
 }
 
 function renderDayPane(view = 'calendar') {
@@ -3509,14 +3440,6 @@ function bindEvents() {
     state.weeklyCursor = addDaysIso(state.weeklyCursor, 7);
     renderWeekly();
   });
-  for (const btn of document.querySelectorAll('[data-weekly-layout]')) {
-    btn.addEventListener('click', () => {
-      const next = btn.dataset.weeklyLayout === 'timeline' ? 'timeline' : 'columns';
-      state.weeklyLayout = next;
-      try { localStorage.setItem('canopy-weekly-layout', next); } catch (_) {}
-      renderWeekly();
-    });
-  }
   document.getElementById('weekly-open-note').addEventListener('click', () => openDailyNoteForDate(state.selectedDate));
   document.getElementById('weekly-add-event').addEventListener('click', () => openEventDialog(null, state.selectedDate, 'weekly'));
 
