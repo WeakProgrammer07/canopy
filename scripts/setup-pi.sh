@@ -132,8 +132,26 @@ fi
 # ---------------------------------------------------------------------------
 mkdir -p "$HOME/.config/canopy"
 
+check_ssh_github() {
+  local url="$1"
+  case "$url" in
+    git@github.com:*|ssh://git@github.com/*)
+      local out
+      out="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -T git@github.com 2>&1 || true)"
+      if ! printf '%s' "$out" | grep -qi "successfully authenticated"; then
+        warn "GitHub SSH authentication is not configured yet for: $url"
+        warn "Create/add an SSH key on the Pi first:"
+        warn "  ssh-keygen -t ed25519 && cat ~/.ssh/id_ed25519.pub"
+        warn "Then add it at https://github.com/settings/keys and re-run this script."
+        exit 1
+      fi
+      ;;
+  esac
+}
+
 if [ ! -d "$CANOPY_DIR/vault" ]; then
   if [ -n "$VAULT_REPO_URL" ]; then
+    check_ssh_github "$VAULT_REPO_URL"
     log "Cloning vault repository into $CANOPY_DIR/vault"
     git clone "$VAULT_REPO_URL" "$CANOPY_DIR/vault"
   else
@@ -146,6 +164,7 @@ fi
 
 OBSIDIAN_DIR="$HOME/Obsidian-Git"
 if [ -n "$OBSIDIAN_REPO_URL" ] && [ ! -d "$OBSIDIAN_DIR" ]; then
+  check_ssh_github "$OBSIDIAN_REPO_URL"
   log "Cloning Obsidian-Git repository into $OBSIDIAN_DIR"
   git clone "$OBSIDIAN_REPO_URL" "$OBSIDIAN_DIR"
 fi
@@ -217,6 +236,7 @@ if [ "$OCR_BACKEND" = "llamacpp" ]; then
     fi
     cmake -S "$LLAMA_SRC" -B "$LLAMA_SRC/build" \
       -DCMAKE_BUILD_TYPE=Release \
+      -DLLAMA_CURL=OFF \
       -DLLAMA_BUILD_TESTS=OFF \
       -DLLAMA_BUILD_EXAMPLES=OFF \
       -DLLAMA_BUILD_SERVER=ON
@@ -299,6 +319,7 @@ if command -v loginctl >/dev/null 2>&1; then
 fi
 
 log "Enabling and starting systemd services"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 systemctl --user daemon-reload
 if [ "$OCR_BACKEND" = "llamacpp" ]; then
   systemctl --user enable --now canopy-llamacpp.service
@@ -317,8 +338,12 @@ if [ "$SKIP_TAILSCALE" != "true" ]; then
 
   if tailscale status >/dev/null 2>&1; then
     log "Configuring Tailscale Serve -> http://127.0.0.1:$PORT"
-    sudo tailscale serve --bg "http://127.0.0.1:$PORT"
-    TAILSCALE_URL="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
+    if sudo tailscale serve --bg "http://127.0.0.1:$PORT"; then
+      TAILSCALE_URL="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
+    else
+      warn "tailscale serve failed. Make sure MagicDNS and HTTPS Certificates are enabled in your Tailscale admin console, then run:"
+      warn "  sudo tailscale serve --bg http://127.0.0.1:$PORT"
+    fi
   else
     warn "Tailscale is installed but not signed in."
     warn "Run: sudo tailscale up && sudo tailscale serve --bg http://127.0.0.1:$PORT"
@@ -355,8 +380,16 @@ fi
 cat <<EOF
 
 Next steps (optional):
-  - Copy your Google Calendar key if you use GCal sync:
+  - If migrating Google Calendar sync from your Mac, copy the key, ledger,
+    and gcal_* settings so events are not duplicated:
       scp ~/.config/canopy/gcal-service-account.json <pi>:~/.config/canopy/
+      scp <mac-canopy>/.canopy-gcal-ledger.json <pi>:"$CANOPY_DIR/"
+      ssh <pi> 'chmod 600 ~/.config/canopy/gcal-service-account.json "$CANOPY_DIR/.canopy-gcal-ledger.json"'
+    (Then copy your gcal_* fields into "$CFG_FILE" and run: systemctl --user restart canopy)
+  - When moving off your Mac for 24/7 hosting, stop the Mac services so both
+    machines don't sync the same vault or Google Calendar at once:
+      launchctl bootout "gui/\$(id -u)/com.canopy.server"
+      launchctl bootout "gui/\$(id -u)/com.canopy.llamacpp"
   - Copy/create an SSH key on the Pi for passwordless GitHub vault pushes:
       ssh-keygen -t ed25519 && cat ~/.ssh/id_ed25519.pub
   - View logs anytime:
