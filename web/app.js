@@ -147,6 +147,17 @@ const state = {
   notesIndex: null,
   noteDirty: false,
   noteSaveTimer: null,
+  hw: {
+    tool: 'pen',
+    size: 3.2,
+    paper: 'ruled',
+    pencilOnly: false,
+    height: 460,
+    strokes: [],
+    activeStroke: null,
+    activePointerId: null,
+    converting: false,
+  },
 
   pomo: {
     mode: 'focus',
@@ -215,6 +226,9 @@ function applyThemeMeta(stored) {
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.content = stored === 'light' || stored === 'dark' ? stored : 'light dark';
   updateThemeControlsUI();
+  if (state.activeView === 'notes' && state.noteTab === 'handwrite') {
+    requestAnimationFrame(() => resizeAndRedrawHandwriteCanvas());
+  }
 }
 
 function getStoredPalette() {
@@ -1981,6 +1995,12 @@ function populateSettingsModal() {
   document.getElementById('cfg-gcal-include-weekly').checked = Boolean(cfg.gcal_include_weekly);
   updateGcalAuthVisibility();
 
+  // Handwriting vision model settings
+  document.getElementById('cfg-ocr-provider').value = ['openai', 'gemini'].includes(cfg.ocr_provider) ? cfg.ocr_provider : 'ollama';
+  document.getElementById('cfg-ocr-model').value = cfg.ocr_model || 'qwen3.8:27b-mlx';
+  document.getElementById('cfg-ocr-endpoint').value = cfg.ocr_endpoint || 'http://127.0.0.1:11434';
+  document.getElementById('cfg-ocr-api-key').value = '';
+
   const gcalSummary = document.getElementById('settings-gcal-summary');
   gcalSummary.innerHTML = [
     `<strong>Status:</strong> ${gcal.enabled ? (gcal.has_credentials ? 'Enabled & credentials set' : 'Enabled (credentials missing)') : 'Disabled'}`,
@@ -2039,26 +2059,41 @@ function openSettingsDialog() {
 // =========================================================================
 
 function setNoteTab(tab) {
-  state.noteTab = tab === 'preview' ? 'preview' : 'write';
+  state.noteTab = tab === 'preview' ? 'preview' : (tab === 'handwrite' ? 'handwrite' : 'write');
   const writeBtn = document.getElementById('tab-note-write');
   const prevBtn = document.getElementById('tab-note-preview');
+  const hwBtn = document.getElementById('tab-note-handwrite');
   const writePanel = document.getElementById('panel-note-write');
   const prevPanel = document.getElementById('panel-note-preview');
+  const hwPanel = document.getElementById('panel-note-handwrite');
 
   const isWrite = state.noteTab === 'write';
+  const isPreview = state.noteTab === 'preview';
+  const isHandwrite = state.noteTab === 'handwrite';
+
   writeBtn.setAttribute('aria-selected', String(isWrite));
-  prevBtn.setAttribute('aria-selected', String(!isWrite));
-  if (isWrite) {
-    writePanel.removeAttribute('hidden');
-    prevPanel.setAttribute('hidden', 'until-found');
-  } else {
+  prevBtn.setAttribute('aria-selected', String(isPreview));
+  hwBtn.setAttribute('aria-selected', String(isHandwrite));
+
+  if (isWrite) writePanel.removeAttribute('hidden');
+  else writePanel.setAttribute('hidden', 'until-found');
+
+  if (isPreview) {
     prevPanel.removeAttribute('hidden');
-    writePanel.setAttribute('hidden', 'until-found');
     renderNotePreviewInto(
       document.getElementById('daily-note-preview'),
       document.getElementById('daily-note-editor').value,
       state.currentNote?.wikilinks || [],
     );
+  } else {
+    prevPanel.setAttribute('hidden', 'until-found');
+  }
+
+  if (isHandwrite) {
+    hwPanel.removeAttribute('hidden');
+    requestAnimationFrame(() => resizeAndRedrawHandwriteCanvas());
+  } else {
+    hwPanel.setAttribute('hidden', 'until-found');
   }
 }
 
@@ -2260,6 +2295,18 @@ function renderNotesView() {
     badge.textContent = `${iso}.md`;
   }
 
+  const hwHint = document.getElementById('hw-model-hint');
+  if (hwHint && state.snapshot?.config) {
+    const c = state.snapshot.config;
+    const prov = c.ocr_provider === 'openai' ? 'OpenAI-compatible' : (c.ocr_provider === 'gemini' ? 'Gemini' : 'Ollama');
+    hwHint.textContent = `Model: ${c.ocr_model || 'qwen3.8:27b-mlx'} (${prov})`;
+  }
+  const hwBtn = document.getElementById('btn-hw-convert');
+  if (hwBtn) {
+    hwBtn.disabled = state.hw.converting;
+    hwBtn.textContent = state.hw.converting ? 'Converting...' : 'Convert to Markdown';
+  }
+
   if (state.noteTab === 'preview') {
     renderNotePreviewInto(
       document.getElementById('daily-note-preview'),
@@ -2429,6 +2476,291 @@ async function runGcalSyncNow() {
 }
 
 // =========================================================================
+// Handwriting Canvas (Apple Pencil / Touch / Mouse -> Vision OCR Markdown)
+// =========================================================================
+
+function drawStrokeOnCtx(ctx, stroke, inkColor, eraserColor, isExport = false) {
+  const pts = stroke.points;
+  if (!pts || pts.length === 0) return;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (stroke.tool === 'eraser') {
+    if (isExport) {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = eraserColor;
+      ctx.fillStyle = eraserColor;
+    } else {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.strokeStyle = 'rgba(0,0,0,1)';
+      ctx.fillStyle = 'rgba(0,0,0,1)';
+    }
+  } else {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = inkColor;
+    ctx.fillStyle = inkColor;
+  }
+
+  const baseW = stroke.tool === 'eraser' ? stroke.size * 5.2 : stroke.size;
+  if (pts.length === 1) {
+    const r = Math.max(1, baseW * (pts[0].p || 0.5));
+    ctx.beginPath();
+    ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  for (let i = 1; i < pts.length; i++) {
+    const p0 = pts[i - 1];
+    const p1 = pts[i];
+    const pressure = stroke.tool === 'eraser' ? 1 : (0.55 + 0.75 * (p1.p || 0.5));
+    ctx.lineWidth = Math.max(1.2, baseW * pressure);
+    ctx.beginPath();
+    if (i === 1) {
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+    } else {
+      const prev = pts[i - 2];
+      const mid1x = (prev.x + p0.x) / 2;
+      const mid1y = (prev.y + p0.y) / 2;
+      const mid2x = (p0.x + p1.x) / 2;
+      const mid2y = (p0.y + p1.y) / 2;
+      ctx.moveTo(mid1x, mid1y);
+      ctx.quadraticCurveTo(p0.x, p0.y, mid2x, mid2y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function resizeAndRedrawHandwriteCanvas() {
+  const canvas = document.getElementById('handwrite-canvas');
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const cssW = Math.floor(rect.width);
+  const cssH = state.hw.height;
+  canvas.style.height = `${cssH}px`;
+  if (canvas.width !== Math.floor(cssW * dpr) || canvas.height !== Math.floor(cssH * dpr)) {
+    canvas.width = Math.floor(cssW * dpr);
+    canvas.height = Math.floor(cssH * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const ink = getComputedStyle(canvas).color || '#24231f';
+  for (const s of state.hw.strokes) {
+    drawStrokeOnCtx(ctx, s, ink, '#ffffff', false);
+  }
+  if (state.hw.activeStroke) {
+    drawStrokeOnCtx(ctx, state.hw.activeStroke, ink, '#ffffff', false);
+  }
+}
+
+function exportHandwritePngDataUrl() {
+  const canvas = document.getElementById('handwrite-canvas');
+  const penStrokes = state.hw.strokes.filter((s) => s.tool === 'pen' && s.points.length > 0);
+  if (penStrokes.length === 0) return '';
+
+  // Compute tight bounding box around ink strokes with generous margin for accurate OCR
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of penStrokes) {
+    for (const p of s.points) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  const pad = 36;
+  const srcW = Math.max(240, canvas.clientWidth || 800);
+  const srcH = state.hw.height;
+  const x0 = Math.max(0, Math.floor(minX - pad));
+  const y0 = Math.max(0, Math.floor(minY - pad));
+  const x1 = Math.min(srcW, Math.ceil(maxX + pad));
+  const y1 = Math.min(srcH, Math.ceil(maxY + pad));
+  const cropW = Math.max(220, x1 - x0);
+  const cropH = Math.max(120, y1 - y0);
+
+  // Cap max dimension to 1400px at 2x crisp resolution on pure white background
+  const scale = Math.min(2, 1400 / Math.max(cropW, cropH));
+  const outW = Math.round(cropW * scale);
+  const outH = Math.round(cropH * scale);
+
+  const off = document.createElement('canvas');
+  off.width = outW;
+  off.height = outH;
+  const ctx = off.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.scale(scale, scale);
+  ctx.translate(-x0, -y0);
+
+  for (const s of state.hw.strokes) {
+    drawStrokeOnCtx(ctx, s, '#111111', '#ffffff', true);
+  }
+  return off.toDataURL('image/png');
+}
+
+async function convertHandwritingToMarkdownAction() {
+  if (state.hw.converting) return;
+  const dataUrl = exportHandwritePngDataUrl();
+  if (!dataUrl) {
+    showToast('Write something on the canvas first.', true);
+    return;
+  }
+
+  state.hw.converting = true;
+  renderNotesView();
+  try {
+    const res = await api('/api/notes/handwriting-to-md', {
+      method: 'POST',
+      body: JSON.stringify({
+        image_base64: dataUrl,
+        date: state.noteDate,
+      }),
+    });
+    const md = (res.markdown || '').trim();
+    if (!md) {
+      showToast('The model returned empty text — try writing larger or darker.', true);
+      return;
+    }
+
+    const editor = document.getElementById('daily-note-editor');
+    const insertMode = document.getElementById('hw-insert-mode').value;
+    if (insertMode === 'replace') {
+      editor.value = `# ${state.noteDate}\n\n${md}\n`;
+    } else {
+      const existing = editor.value.trimEnd();
+      editor.value = existing ? `${existing}\n\n${md}\n` : `# ${state.noteDate}\n\n${md}\n`;
+    }
+    state.noteDirty = true;
+    await saveCurrentDailyNote({ silent: true });
+    setNoteTab('write');
+    showToast(`Converted handwriting using ${res.model}.`);
+  } catch (err) {
+    showToast(`Handwriting conversion failed: ${err.message}`, true);
+  } finally {
+    state.hw.converting = false;
+    renderNotesView();
+  }
+}
+
+function setupHandwriteCanvas() {
+  const canvas = document.getElementById('handwrite-canvas');
+  if (!canvas) return;
+
+  const getPoint = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const rawP = typeof e.pressure === 'number' && e.pressure > 0 ? e.pressure : 0.5;
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+      p: e.pointerType === 'pen' ? rawP : 0.55,
+    };
+  };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (state.hw.pencilOnly && e.pointerType === 'touch') return;
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    state.hw.activePointerId = e.pointerId;
+    const tool = e.pointerType === 'pen' && e.buttons === 32 ? 'eraser' : state.hw.tool;
+    state.hw.activeStroke = {
+      tool,
+      size: state.hw.size,
+      points: [getPoint(e)],
+    };
+    resizeAndRedrawHandwriteCanvas();
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!state.hw.activeStroke || e.pointerId !== state.hw.activePointerId) return;
+    e.preventDefault();
+    const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
+    const samples = coalesced.length > 0 ? coalesced : [e];
+    for (const ev of samples) {
+      const pt = getPoint(ev);
+      const pts = state.hw.activeStroke.points;
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
+        pts.push(pt);
+      }
+    }
+    resizeAndRedrawHandwriteCanvas();
+  });
+
+  const finishStroke = (e) => {
+    if (!state.hw.activeStroke || e.pointerId !== state.hw.activePointerId) return;
+    if (state.hw.activeStroke.points.length > 0) {
+      state.hw.strokes.push(state.hw.activeStroke);
+    }
+    state.hw.activeStroke = null;
+    state.hw.activePointerId = null;
+    resizeAndRedrawHandwriteCanvas();
+  };
+
+  canvas.addEventListener('pointerup', finishStroke);
+  canvas.addEventListener('pointercancel', finishStroke);
+
+  window.addEventListener('resize', () => {
+    if (state.activeView === 'notes' && state.noteTab === 'handwrite') {
+      resizeAndRedrawHandwriteCanvas();
+    }
+  });
+
+  for (const btn of document.querySelectorAll('[data-hw-tool]')) {
+    btn.addEventListener('click', () => {
+      state.hw.tool = btn.dataset.hwTool;
+      for (const b of document.querySelectorAll('[data-hw-tool]')) {
+        b.classList.toggle('is-active', b === btn);
+      }
+    });
+  }
+  for (const btn of document.querySelectorAll('[data-hw-size]')) {
+    btn.addEventListener('click', () => {
+      state.hw.size = Number(btn.dataset.hwSize) || 3.2;
+      for (const b of document.querySelectorAll('[data-hw-size]')) {
+        b.classList.toggle('is-active', b === btn);
+      }
+    });
+  }
+  for (const btn of document.querySelectorAll('[data-hw-paper]')) {
+    btn.addEventListener('click', () => {
+      state.hw.paper = btn.dataset.hwPaper;
+      const stage = document.getElementById('handwrite-stage');
+      stage.classList.toggle('is-ruled', state.hw.paper === 'ruled');
+      stage.classList.toggle('is-dots', state.hw.paper === 'dots');
+      for (const b of document.querySelectorAll('[data-hw-paper]')) {
+        b.classList.toggle('is-active', b === btn);
+      }
+    });
+  }
+  document.getElementById('hw-pencil-only').addEventListener('change', (e) => {
+    state.hw.pencilOnly = e.target.checked;
+  });
+  document.getElementById('btn-hw-undo').addEventListener('click', () => {
+    state.hw.strokes.pop();
+    resizeAndRedrawHandwriteCanvas();
+  });
+  document.getElementById('btn-hw-clear').addEventListener('click', () => {
+    state.hw.strokes = [];
+    state.hw.activeStroke = null;
+    resizeAndRedrawHandwriteCanvas();
+  });
+  document.getElementById('btn-hw-expand').addEventListener('click', () => {
+    state.hw.height = Math.min(2200, state.hw.height + 360);
+    resizeAndRedrawHandwriteCanvas();
+  });
+  document.getElementById('btn-hw-convert').addEventListener('click', convertHandwritingToMarkdownAction);
+}
+
+// =========================================================================
 // Event Listeners
 // =========================================================================
 
@@ -2519,6 +2851,8 @@ function bindEvents() {
   }
   document.getElementById('panel-note-preview').addEventListener('beforematch', () => setNoteTab('preview'));
   document.getElementById('panel-note-write').addEventListener('beforematch', () => setNoteTab('write'));
+  document.getElementById('panel-note-handwrite').addEventListener('beforematch', () => setNoteTab('handwrite'));
+  setupHandwriteCanvas();
 
   const noteEditor = document.getElementById('daily-note-editor');
   noteEditor.addEventListener('input', () => {
@@ -2879,6 +3213,11 @@ function bindEvents() {
       gcal_include_weekly: document.getElementById('cfg-gcal-include-weekly').checked,
       gcal_readonly_calendars: document.getElementById('cfg-gcal-readonly-cals').value.trim(),
       gcal_clear_credentials: false,
+      ocr_provider: document.getElementById('cfg-ocr-provider').value,
+      ocr_endpoint: document.getElementById('cfg-ocr-endpoint').value.trim() || 'http://127.0.0.1:11434',
+      ocr_model: document.getElementById('cfg-ocr-model').value.trim() || 'qwen3.8:27b-mlx',
+      ocr_api_key: document.getElementById('cfg-ocr-api-key').value.trim(),
+      ocr_clear_key: false,
     };
     try {
       state.snapshot = await api('/api/config', { method: 'PUT', body: JSON.stringify(payload) });

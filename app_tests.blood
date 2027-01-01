@@ -205,7 +205,7 @@ test "tasks vs custom lists separation, git sync, and HTTP loopback API" {
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), GcalTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), GcalTransport.Live, OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             let state_resp: http.Response = http.call(http.Method.Get, "/api/state")
             assert state_resp.status == 200u16
 
@@ -304,7 +304,7 @@ test "daily notes wikilink resolution, backlinks, and separate Obsidian Git sync
         let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
         defer std.sync.Shared.release_mutex(move s2)
 
-        provide { StateStore.Shared(s2), GcalTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+        provide { StateStore.Shared(s2), GcalTransport.Live, OcrTransport.Live, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
             // Invalid date rejected with 400
             let bad_resp: http.Response = http.call(http.Method.Get, "/api/notes/daily/not-a-date")
             assert bad_resp.status == 400u16
@@ -649,6 +649,7 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
         provide {
             StateStore.Shared(s2),
             MockGcalTransport(mock_for_layer),
+            OcrTransport.Live,
             http.SseHub.Memory(http.SseHubConfig {}),
             TasksHttpApp,
             http.Call.Loopback,
@@ -747,6 +748,119 @@ test "built-in two-way google calendar sync via HTTP API (create, update, idempo
                 .Err(_) => false,
             }
             assert !still_exists
+        }
+    }
+}
+
+// =========================================================================
+// Handwriting-to-Markdown Vision OCR Tests
+// =========================================================================
+
+priv layer MockOcrTransport: OcrTransport {
+    fn post_json(url: str, _auth_header: str, _api_key_header: str, body: str, _timeout_sec: u64) -> HttpApiResponse {
+        if url.contains("/api/chat") {
+            assert body.contains("\"think\":false")
+            return HttpApiResponse {
+                status: 200u16,
+                body: "{\"message\":{\"content\":\"<think>reading strokes</think>\\n```markdown\\n## Lecture Notes\\n- Review [[Binary Trees]]\\n- [ ] Finish lab 3\\n```\"}}",
+                error: "",
+            }
+        }
+        if url.contains("/chat/completions") {
+            return HttpApiResponse {
+                status: 200u16,
+                body: "{\"choices\":[{\"message\":{\"content\":\"- Meeting summary\\n- Follow up tomorrow\"}}]}",
+                error: "",
+            }
+        }
+        if url.contains(":generateContent") {
+            return HttpApiResponse {
+                status: 200u16,
+                body: "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"# Quick Note\\n- Buy coffee\"}]}}]}",
+                error: "",
+            }
+        }
+        HttpApiResponse { status: 404u16, body: "unknown", error: "" }
+    }
+}
+
+test "handwriting OCR markdown cleanup and HTTP endpoint (Ollama, OpenAI, Gemini)" {
+    assert strip_data_url_prefix("data:image/png;base64,iVBORw0KGgo=") == "iVBORw0KGgo="
+    assert clean_ocr_markdown("<think>hmm</think>\n```markdown\n# Hello\n- Item\n```") == "# Hello\n- Item"
+
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-ocr-test-")?
+        defer { tmp.close() ?? () }
+
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        std.sys.Fs.make_dir_all(repo_dir)?
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            ocr_provider: "ollama",
+            ocr_endpoint: "http://127.0.0.1:11434",
+            ocr_model: "qwen3.8:27b-mlx",
+        }
+        seed_vault_if_empty(cfg)?
+
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg.clone(),
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide {
+            StateStore.Shared(s2),
+            GcalTransport.Live,
+            MockOcrTransport,
+            http.SseHub.Memory(http.SseHubConfig {}),
+            TasksHttpApp,
+            http.Call.Loopback,
+        } {
+            // Blank image rejected with 400
+            let blank_resp: http.Response = http.call(
+                http.Method.Post,
+                "/api/notes/handwriting-to-md",
+                "Content-Type: application/json\r\n",
+                std.json.encode(HandwritingConvertRequest { image_base64: "" }),
+            )
+            assert blank_resp.status == 400u16
+
+            // Ollama provider strips <think> and ```markdown fences cleanly
+            let ollama_resp: http.Response = http.call(
+                http.Method.Post,
+                "/api/notes/handwriting-to-md",
+                "Content-Type: application/json\r\n",
+                std.json.encode(HandwritingConvertRequest {
+                    image_base64: "data:image/png;base64,iVBORw0KGgo=",
+                    date: "2026-12-31",
+                }),
+            )
+            assert ollama_resp.status == 200u16
+            let parsed_ol: HandwritingConvertResponse = std.json.decode<HandwritingConvertResponse>(ollama_resp.body.as_bytes().to_str()?)?
+            assert parsed_ol.ok
+            assert parsed_ol.provider == "ollama"
+            assert parsed_ol.markdown == "## Lecture Notes\n- Review [[Binary Trees]]\n- [ ] Finish lab 3"
+
+            // OpenAI-compatible provider
+            let oai_res: HandwritingConvertResponse = convert_handwriting_to_markdown(
+                AppConfig { ocr_provider: "openai", ocr_endpoint: "https://api.openai.com", ocr_model: "gpt-4o-mini", ocr_api_key: "sk-test" },
+                HandwritingConvertRequest { image_base64: "iVBORw0KGgo=" },
+            )
+            assert oai_res.ok
+            assert oai_res.markdown == "- Meeting summary\n- Follow up tomorrow"
+
+            // Gemini provider
+            let gem_res: HandwritingConvertResponse = convert_handwriting_to_markdown(
+                AppConfig { ocr_provider: "gemini", ocr_endpoint: "", ocr_model: "gemini-2.5-flash", ocr_api_key: "gm-test" },
+                HandwritingConvertRequest { image_base64: "iVBORw0KGgo=" },
+            )
+            assert gem_res.ok
+            assert gem_res.markdown == "# Quick Note\n- Buy coffee"
         }
     }
 }

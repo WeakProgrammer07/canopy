@@ -128,6 +128,11 @@ pub struct AppConfig {
     pub gcal_auto_sync_minutes: u64 = 0u64,
     pub gcal_include_weekly: bool = false,
     pub gcal_readonly_calendars: str = "",
+    // Handwriting-to-Markdown vision model settings
+    pub ocr_provider: str = "ollama",
+    pub ocr_endpoint: str = "http://127.0.0.1:11434",
+    pub ocr_model: str = "qwen3.8:27b-mlx",
+    pub ocr_api_key: str = "",
 }
 
 @derive(std.Json, Eq)
@@ -220,6 +225,22 @@ pub struct ObsidianNotePreview {
 @derive(std.Json)
 pub struct DailyNoteSaveRequest {
     pub content: str = "",
+}
+
+@derive(std.Json)
+pub struct HandwritingConvertRequest {
+    pub image_base64: str = "",
+    pub date: str = "",
+    pub existing_content: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct HandwritingConvertResponse {
+    pub ok: bool = false,
+    pub markdown: str = "",
+    pub model: str = "",
+    pub provider: str = "",
+    pub error: str = "",
 }
 
 @derive(std.Json, Eq)
@@ -380,6 +401,11 @@ pub struct ConfigUpdateRequest {
     pub gcal_include_weekly: bool = false,
     pub gcal_readonly_calendars: str = "",
     pub gcal_clear_credentials: bool = false,
+    pub ocr_provider: str = "ollama",
+    pub ocr_endpoint: str = "http://127.0.0.1:11434",
+    pub ocr_model: str = "qwen3.8:27b-mlx",
+    pub ocr_api_key: str = "",
+    pub ocr_clear_key: bool = false,
 }
 
 @derive(std.Json)

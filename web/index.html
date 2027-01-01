@@ -14,7 +14,7 @@
   </script>
   <title>Calendar — Canopy</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=8">
 </head>
 <body>
   <a href="#page-main" class="skip-link visually-hidden">Skip to content</a>
@@ -429,6 +429,7 @@
                 <div class="notes-tablist" role="tablist" aria-label="Note view mode">
                   <button type="button" role="tab" id="tab-note-write" class="notes-tab" aria-selected="true" data-note-tab="write">Write</button>
                   <button type="button" role="tab" id="tab-note-preview" class="notes-tab" aria-selected="false" data-note-tab="preview">Preview</button>
+                  <button type="button" role="tab" id="tab-note-handwrite" class="notes-tab" aria-selected="false" data-note-tab="handwrite">Handwrite</button>
                 </div>
                 <div class="notes-toolbar-actions">
                   <span class="notes-save-status" id="notes-save-status">Saved</span>
@@ -447,6 +448,60 @@
               <div role="tabpanel" id="panel-note-preview" aria-labelledby="tab-note-preview" hidden="until-found">
                 <div class="note-panel-inner">
                   <div id="daily-note-preview" class="note-preview"></div>
+                </div>
+              </div>
+
+              <div role="tabpanel" id="panel-note-handwrite" aria-labelledby="tab-note-handwrite" hidden="until-found">
+                <div class="note-panel-inner handwrite-panel">
+                  <div class="handwrite-bar">
+                    <div class="handwrite-group" role="group" aria-label="Drawing tool">
+                      <button type="button" class="hw-chip is-active" data-hw-tool="pen">Pen</button>
+                      <button type="button" class="hw-chip" data-hw-tool="eraser">Eraser</button>
+                    </div>
+
+                    <div class="handwrite-group" role="group" aria-label="Stroke size">
+                      <button type="button" class="hw-chip" data-hw-size="2">Fine</button>
+                      <button type="button" class="hw-chip is-active" data-hw-size="3.2">Medium</button>
+                      <button type="button" class="hw-chip" data-hw-size="5">Bold</button>
+                    </div>
+
+                    <div class="handwrite-group" role="group" aria-label="Paper guide">
+                      <button type="button" class="hw-chip is-active" data-hw-paper="ruled">Ruled</button>
+                      <button type="button" class="hw-chip" data-hw-paper="dots">Dots</button>
+                      <button type="button" class="hw-chip" data-hw-paper="blank">Blank</button>
+                    </div>
+
+                    <label class="hw-check">
+                      <input type="checkbox" id="hw-pencil-only">
+                      Pencil only
+                    </label>
+
+                    <div class="handwrite-spacer"></div>
+
+                    <div class="handwrite-group">
+                      <button type="button" class="quiet-btn" id="btn-hw-undo">Undo</button>
+                      <button type="button" class="quiet-btn" id="btn-hw-clear">Clear</button>
+                      <button type="button" class="quiet-btn" id="btn-hw-expand">More space</button>
+                    </div>
+                  </div>
+
+                  <div class="handwrite-stage is-ruled" id="handwrite-stage">
+                    <canvas id="handwrite-canvas" class="handwrite-canvas" aria-label="Handwriting canvas"></canvas>
+                  </div>
+
+                  <div class="handwrite-foot">
+                    <div class="handwrite-foot-left">
+                      <span class="hint" id="hw-model-hint">Model: qwen3.8:27b-mlx (Ollama)</span>
+                    </div>
+                    <div class="handwrite-foot-right">
+                      <label for="hw-insert-mode" class="visually-hidden">Insert mode</label>
+                      <select id="hw-insert-mode" class="quiet-select hw-mode-select">
+                        <option value="append">Append to note</option>
+                        <option value="replace">Replace note</option>
+                      </select>
+                      <button type="button" class="btn btn-primary btn-sm" id="btn-hw-convert">Convert to Markdown</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -941,6 +996,38 @@
 
           <div class="inline-actions">
             <button type="button" class="btn btn-secondary btn-sm" id="btn-gcal-sync-now">Sync Google Calendar now</button>
+          </div>
+        </fieldset>
+
+        <fieldset class="settings-box">
+          <legend>Handwriting to Markdown (Vision model)</legend>
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="cfg-ocr-provider">Provider</label>
+              <select id="cfg-ocr-provider" name="ocr_provider">
+                <option value="ollama">Ollama (local / Tailscale)</option>
+                <option value="openai">OpenAI-compatible</option>
+                <option value="gemini">Gemini API</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfg-ocr-model">Vision model</label>
+              <input type="text" id="cfg-ocr-model" name="ocr_model" value="qwen3.8:27b-mlx" placeholder="qwen3.8:27b-mlx or qwen2.5vl:3b" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="cfg-ocr-endpoint">Endpoint URL</label>
+              <input type="text" id="cfg-ocr-endpoint" name="ocr_endpoint" value="http://127.0.0.1:11434" placeholder="http://127.0.0.1:11434" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="cfg-ocr-api-key">API key (optional for Ollama)</label>
+              <input type="password" id="cfg-ocr-api-key" name="ocr_api_key" placeholder="Optional — leave blank to keep" autocomplete="off">
+            </div>
+          </div>
+
+          <div class="inline-actions">
             <button type="submit" class="btn btn-primary btn-sm">Save settings</button>
           </div>
         </fieldset>
@@ -991,6 +1078,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app.js?v=7"></script>
+  <script type="module" src="/app.js?v=9"></script>
 </body>
 </html>

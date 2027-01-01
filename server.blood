@@ -327,6 +327,7 @@ pub fn redact_config_secrets(cfg: AppConfig) -> AppConfig {
     let clean: AppConfig = cfg.clone()
     clean.gcal_client_secret = ""
     clean.gcal_refresh_token = ""
+    clean.ocr_api_key = ""
     clean
 }
 
@@ -587,6 +588,7 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Get, "/api/notes/vault", 83u32)?
     b.add(http.Method.Post, "/api/notes/git/sync", 84u32)?
     b.add(http.Method.Post, "/api/notes/git/pull", 85u32)?
+    b.add(http.Method.Post, "/api/notes/handwriting-to-md", 86u32)?
 
     // Built-in two-way Google Calendar API v3 sync
     b.add(http.Method.Get, "/api/gcal/status", 90u32)?
@@ -598,7 +600,7 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     }
 }
 
-pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
+pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { StateStore, GcalTransport, OcrTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
     if http.unmatched_response(req) is .Some(res) {
         return res
     }
@@ -644,6 +646,18 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             } else {
                 body.gcal_service_account_path.trim()
             }
+            let next_ocr_key: str = if body.ocr_clear_key {
+                ""
+            } else if !body.ocr_api_key.trim().is_empty() {
+                body.ocr_api_key.trim()
+            } else {
+                cfg.ocr_api_key.clone()
+            }
+            let next_ocr_provider: str = match body.ocr_provider.trim() {
+                "openai" => "openai",
+                "gemini" => "gemini",
+                _ => "ollama",
+            }
             let next_cfg: AppConfig = AppConfig {
                 repo_path: new_repo,
                 subfolder: sanitize_subfolder(body.subfolder),
@@ -667,6 +681,10 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 gcal_auto_sync_minutes: body.gcal_auto_sync_minutes,
                 gcal_include_weekly: body.gcal_include_weekly,
                 gcal_readonly_calendars: body.gcal_readonly_calendars.trim(),
+                ocr_provider: next_ocr_provider,
+                ocr_endpoint: if body.ocr_endpoint.trim().is_empty() { "http://127.0.0.1:11434" } else { body.ocr_endpoint.trim() },
+                ocr_model: if body.ocr_model.trim().is_empty() { "qwen3.8:27b-mlx" } else { body.ocr_model.trim() },
+                ocr_api_key: next_ocr_key,
             }
 
             let mk_res: Result<(), std.sys.IoError> = try ensure_vault_dirs(next_cfg)
@@ -1134,6 +1152,14 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 git_status: gstatus,
             })
         },
+        86u32 => {
+            let body: HandwritingConvertRequest = try { req.json<HandwritingConvertRequest>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let res: HandwritingConvertResponse = convert_handwriting_to_markdown(cfg, body)
+            let code: u16 = if res.ok { 200u16 } else { 400u16 }
+            http.Response.json(code, res)
+        },
 
         // Built-in two-way Google Calendar API v3 sync
         90u32 => {
@@ -1150,7 +1176,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
     }
 }
 
-pub layer TasksHttpApp: http.App needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
+pub layer TasksHttpApp: http.App needs { StateStore, GcalTransport, OcrTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_canopy_routes(mut b, false)?
     }
@@ -1160,7 +1186,7 @@ pub layer TasksHttpApp: http.App needs { StateStore, GcalTransport, std.sys.Fs, 
     }
 }
 
-pub layer CanopyExchange: http.Exchange needs { StateStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
+pub layer CanopyExchange: http.Exchange needs { StateStore, GcalTransport, OcrTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_canopy_routes(mut b, true)?
     }

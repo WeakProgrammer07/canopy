@@ -319,6 +319,7 @@ pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, s
             StateStore.Shared(state_for_app),
             WatchSignalStore.Shared(sig_for_ticker),
             GcalTransport.Live,
+            OcrTransport.Live,
             http.SseHub.Memory(http.SseHubConfig {}),
             CanopyExchange,
             CanopyTicker,

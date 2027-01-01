@@ -1,0 +1,419 @@
+namespace canopy
+
+// =========================================================================
+// Handwriting-to-Markdown Vision Model Engine
+// Supports Ollama (local/Tailscale), OpenAI-compatible, and Gemini API
+// =========================================================================
+
+pub service OcrTransport {
+    fn post_json(url: str, auth_header: str, api_key_header: str, body: str, timeout_sec: u64) -> HttpApiResponse
+}
+
+pub layer OcrTransport.Live: OcrTransport needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    fn post_json(url: str, auth_header: str, api_key_header: str, body: str, timeout_sec: u64) -> HttpApiResponse {
+        let base: str = temp_base_dir()
+        let stamp: str = generate_id("canopy_ocr")
+        let req_path: str = std.path.join(base, "${stamp}.json")
+        defer {
+            let _rm: Result<(), std.sys.IoError> = try std.sys.Fs.remove(req_path)
+        }
+
+        let w: Result<(), std.sys.IoError> = try std.sys.write_text(req_path, body)
+        if w is .Err(e) {
+            return HttpApiResponse {
+                status: 0u16,
+                body: "",
+                error: "Failed writing OCR request body: ${std.sys.IoKind.message(e.kind)}",
+            }
+        }
+
+        let safe_timeout: u64 = if timeout_sec == 0u64 { 90u64 } else { timeout_sec }
+        let cmd: std.sys.Command = std.sys.command("curl")
+        std.sys.arg(mut cmd, "-sS")
+        std.sys.arg(mut cmd, "--max-time")
+        std.sys.arg(mut cmd, "$safe_timeout")
+        std.sys.arg(mut cmd, "-X")
+        std.sys.arg(mut cmd, "POST")
+        std.sys.arg(mut cmd, "-w")
+        std.sys.arg(mut cmd, "\n%{http_code}")
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "Content-Type: application/json")
+        if !auth_header.trim().is_empty() {
+            std.sys.arg(mut cmd, "-H")
+            std.sys.arg(mut cmd, "Authorization: ${auth_header}")
+        }
+        if !api_key_header.trim().is_empty() {
+            std.sys.arg(mut cmd, "-H")
+            std.sys.arg(mut cmd, "x-goog-api-key: ${api_key_header}")
+        }
+        std.sys.arg(mut cmd, "--data-binary")
+        std.sys.arg(mut cmd, "@${req_path}")
+        std.sys.arg(mut cmd, url)
+        std.sys.timeout(mut cmd, (safe_timeout + 10u64) * 1_000_000_000u64)
+
+        let res: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+        match res {
+            .Ok(out) => {
+                if out.timed_out {
+                    return HttpApiResponse { status: 0u16, body: "", error: "Vision model request timed out" }
+                }
+                let code_ok: bool = match out.status {
+                    std.sys.Exit.Code { code } => code == 0u8,
+                    _ => false,
+                }
+                let raw: str = out.stdout.replace("\r\n", "\n")
+                let last_nl: Result<u64, std.NotFound> = try raw.rfind("\n")
+                match last_nl {
+                    .Ok(idx) => {
+                        let resp_body: str = safe_slice(raw, 0u64, idx)
+                        let status_str: str = safe_slice(raw, idx + 1u64, raw.len()).trim()
+                        let parsed_u64: u64 = std.num.parse_u64(status_str) catch {
+                            std.Malformed { .. } => 0u64,
+                            std.Overflow { .. } => 0u64,
+                        }
+                        let st: u16 = if parsed_u64 <= 999u64 { parsed_u64.to_u16() } else { 0u16 }
+                        HttpApiResponse {
+                            status: st,
+                            body: resp_body,
+                            error: if code_ok { "" } else { out.stderr.trim() },
+                        }
+                    },
+                    .Err(_) => HttpApiResponse {
+                        status: 0u16,
+                        body: raw,
+                        error: if code_ok { "Malformed HTTP status output" } else { out.stderr.trim() },
+                    },
+                }
+            },
+            .Err(err) => HttpApiResponse {
+                status: 0u16,
+                body: "",
+                error: "Failed to run curl: ${std.sys.IoKind.message(err.kind)}",
+            },
+        }
+    }
+}
+
+// =========================================================================
+// Wire Structs (Ollama / OpenAI / Gemini)
+// =========================================================================
+
+@derive(std.Json)
+priv struct OllamaChatMsg {
+    pub role: str = "user",
+    pub content: str = "",
+    pub images: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct OllamaChatRequest {
+    pub model: str = "",
+    pub stream: bool = false,
+    pub think: bool = false,
+    pub messages: Vec<OllamaChatMsg> = [],
+}
+
+@derive(std.Json)
+priv struct OllamaRespMsg {
+    pub content: str = "",
+}
+
+@derive(std.Json)
+priv struct OllamaChatResponse {
+    pub message: OllamaRespMsg = OllamaRespMsg {},
+    pub response: str = "",
+}
+
+@derive(std.Json)
+priv struct OpenAiImageUrl {
+    pub url: str = "",
+}
+
+@derive(std.Json)
+priv struct OpenAiContentPart {
+    pub r#type: str = "text",
+    pub text: str = "",
+}
+
+@derive(std.Json)
+priv struct OpenAiImagePart {
+    pub r#type: str = "image_url",
+    pub image_url: OpenAiImageUrl = OpenAiImageUrl {},
+}
+
+@derive(std.Json)
+priv struct OpenAiChoiceMsg {
+    pub content: str = "",
+}
+
+@derive(std.Json)
+priv struct OpenAiChoice {
+    pub message: OpenAiChoiceMsg = OpenAiChoiceMsg {},
+}
+
+@derive(std.Json)
+priv struct OpenAiChatResponse {
+    pub choices: Vec<OpenAiChoice> = [],
+}
+
+@derive(std.Json)
+priv struct GeminiInlineData {
+    pub mime_type: str = "image/png",
+    pub data: str = "",
+}
+
+@derive(std.Json)
+priv struct GeminiRespPart {
+    pub text: str = "",
+}
+
+@derive(std.Json)
+priv struct GeminiRespContent {
+    pub parts: Vec<GeminiRespPart> = [],
+}
+
+@derive(std.Json)
+priv struct GeminiCandidate {
+    pub content: GeminiRespContent = GeminiRespContent {},
+}
+
+@derive(std.Json)
+priv struct GeminiGenerateResponse {
+    pub candidates: Vec<GeminiCandidate> = [],
+}
+
+// =========================================================================
+// Pure Helpers
+// =========================================================================
+
+pub fn strip_data_url_prefix(raw: str) -> str {
+    let trimmed: str = raw.trim()
+    if trimmed.starts_with("data:") {
+        let comma: Result<u64, std.NotFound> = try trimmed.find(",")
+        if comma is .Ok(idx) {
+            return safe_slice(trimmed, idx + 1u64, trimmed.len()).trim()
+        }
+    }
+    trimmed
+}
+
+priv fn trim_trailing_slash(url: str) -> str {
+    let s: str = url.trim()
+    let end: u64 = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    safe_slice(s, 0u64, end)
+}
+
+pub fn clean_ocr_markdown(raw: str) -> str {
+    let s: str = raw.replace("\r\n", "\n").trim()
+
+    // Strip any <think>...</think> reasoning block if emitted
+    let think_end: Result<u64, std.NotFound> = try s.find("</think>")
+    if think_end is .Ok(tidx) {
+        s = safe_slice(s, tidx + 8u64, s.len()).trim()
+    }
+
+    // Strip outer ```markdown ... ``` or ``` ... ``` fence if the whole response is wrapped
+    if s.starts_with("```") {
+        let first_nl: Result<u64, std.NotFound> = try s.find("\n")
+        if first_nl is .Ok(nl) {
+            let inner: str = safe_slice(s, nl + 1u64, s.len())
+            let trimmed_inner: str = inner.trim()
+            if trimmed_inner.ends_with("```") && trimmed_inner.len() >= 3u64 {
+                s = safe_slice(trimmed_inner, 0u64, trimmed_inner.len() - 3u64).trim()
+            }
+        }
+    }
+    s
+}
+
+priv fn build_handwriting_prompt(date: str) -> str {
+    let date_hint: str = if !date.trim().is_empty() {
+        " This note is for ${date.trim()}."
+    } else {
+        ""
+    }
+    "Transcribe the handwritten notes in this image into clean Obsidian-compatible Markdown.${date_hint} Preserve headings (#, ##), bullet points (- ), checkboxes (- [ ] or - [x]), numbered lists, quotes (> ), math equations (LaTeX $...$ or $$...$$), and [[wikilinks]] if written. Do not add emojis, commentary, or explanations—output ONLY the transcribed Markdown. If the image is blank or unreadable, output an empty string."
+}
+
+priv fn build_openai_vision_body(model: str, prompt: str, raw_b64: str) -> str {
+    let m_json: str = std.json.encode(model)
+    let p_json: str = std.json.encode(prompt)
+    let url_json: str = std.json.encode("data:image/png;base64,${raw_b64}")
+    "{\"model\":${m_json},\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${p_json}},{\"type\":\"image_url\",\"image_url\":{\"url\":${url_json}}}]}]}"
+}
+
+priv fn build_gemini_vision_body(prompt: str, raw_b64: str) -> str {
+    let p_json: str = std.json.encode(prompt)
+    let d_json: str = std.json.encode(raw_b64)
+    "{\"contents\":[{\"parts\":[{\"text\":${p_json}},{\"inline_data\":{\"mime_type\":\"image/png\",\"data\":${d_json}}}]}]}"
+}
+
+pub fn convert_handwriting_to_markdown(cfg: AppConfig, req: HandwritingConvertRequest) -> HandwritingConvertResponse needs { OcrTransport } {
+    let raw_b64: str = strip_data_url_prefix(req.image_base64)
+    let provider: str = if cfg.ocr_provider.trim().is_empty() { "ollama" } else { cfg.ocr_provider.trim() }
+    let model: str = if cfg.ocr_model.trim().is_empty() { "qwen3.8:27b-mlx" } else { cfg.ocr_model.trim() }
+    let endpoint: str = trim_trailing_slash(if cfg.ocr_endpoint.trim().is_empty() {
+        "http://127.0.0.1:11434"
+    } else {
+        cfg.ocr_endpoint.trim()
+    })
+
+    if raw_b64.is_empty() {
+        return HandwritingConvertResponse {
+            ok: false,
+            markdown: "",
+            model: model,
+            provider: provider,
+            error: "No handwriting image provided.",
+        }
+    }
+
+    let prompt: str = build_handwriting_prompt(req.date)
+
+    if provider == "openai" {
+        let url: str = if endpoint.ends_with("/chat/completions") {
+            endpoint.clone()
+        } else if endpoint.ends_with("/v1") {
+            "${endpoint}/chat/completions"
+        } else {
+            "${endpoint}/v1/chat/completions"
+        }
+        let body: str = build_openai_vision_body(model, prompt, raw_b64)
+        let auth: str = if !cfg.ocr_api_key.trim().is_empty() { "Bearer ${cfg.ocr_api_key.trim()}" } else { "" }
+        let resp: HttpApiResponse = OcrTransport.post_json(url, auth, "", body, 90u64)
+        if resp.status < 200u16 || resp.status >= 300u16 {
+            let detail: str = if !resp.error.is_empty() { resp.error } else { resp.body }
+            return HandwritingConvertResponse {
+                ok: false,
+                markdown: "",
+                model: model,
+                provider: provider,
+                error: "Vision API failed (HTTP ${resp.status}): ${safe_slice(detail, 0u64, 240u64)}",
+            }
+        }
+        let parsed: OpenAiChatResponse = std.json.decode<OpenAiChatResponse>(resp.body) catch {
+            std.json.Bad { .. } => return HandwritingConvertResponse {
+                ok: false,
+                markdown: "",
+                model: model,
+                provider: provider,
+                error: "Could not parse OpenAI-compatible vision response.",
+            },
+        }
+        let raw_text: str = if parsed.choices.len() > 0u64 { parsed.choices[0u64].message.content.clone() } else { "" }
+        return HandwritingConvertResponse {
+            ok: true,
+            markdown: clean_ocr_markdown(raw_text),
+            model: model,
+            provider: provider,
+            error: "",
+        }
+    }
+
+    if provider == "gemini" {
+        if cfg.ocr_api_key.trim().is_empty() {
+            return HandwritingConvertResponse {
+                ok: false,
+                markdown: "",
+                model: model,
+                provider: provider,
+                error: "Gemini API key is required in Settings for Gemini vision OCR.",
+            }
+        }
+        let base_url: str = if endpoint.is_empty() || endpoint.contains("127.0.0.1") || endpoint.contains("localhost") {
+            "https://generativelanguage.googleapis.com"
+        } else {
+            endpoint.clone()
+        }
+        let url: str = "${base_url}/v1beta/models/${url_encode_component(model)}:generateContent"
+        let body: str = build_gemini_vision_body(prompt, raw_b64)
+        let resp: HttpApiResponse = OcrTransport.post_json(url, "", cfg.ocr_api_key.trim(), body, 90u64)
+        if resp.status < 200u16 || resp.status >= 300u16 {
+            let detail: str = if !resp.error.is_empty() { resp.error } else { resp.body }
+            return HandwritingConvertResponse {
+                ok: false,
+                markdown: "",
+                model: model,
+                provider: provider,
+                error: "Gemini API failed (HTTP ${resp.status}): ${safe_slice(detail, 0u64, 240u64)}",
+            }
+        }
+        let parsed: GeminiGenerateResponse = std.json.decode<GeminiGenerateResponse>(resp.body) catch {
+            std.json.Bad { .. } => return HandwritingConvertResponse {
+                ok: false,
+                markdown: "",
+                model: model,
+                provider: provider,
+                error: "Could not parse Gemini vision response.",
+            },
+        }
+        let raw_text: str = if parsed.candidates.len() > 0u64 && parsed.candidates[0u64].content.parts.len() > 0u64 {
+            parsed.candidates[0u64].content.parts[0u64].text.clone()
+        } else {
+            ""
+        }
+        return HandwritingConvertResponse {
+            ok: true,
+            markdown: clean_ocr_markdown(raw_text),
+            model: model,
+            provider: provider,
+            error: "",
+        }
+    }
+
+    // Default: Ollama (/api/chat with vision image + think: false for fast transcription)
+    let url: str = if endpoint.ends_with("/api/chat") {
+        endpoint.clone()
+    } else {
+        "${endpoint}/api/chat"
+    }
+    let payload: OllamaChatRequest = OllamaChatRequest {
+        model: model.clone(),
+        stream: false,
+        think: false,
+        messages: [
+            OllamaChatMsg {
+                role: "user",
+                content: prompt,
+                images: [raw_b64],
+            },
+        ],
+    }
+    let body: str = std.json.encode(payload)
+    let auth: str = if !cfg.ocr_api_key.trim().is_empty() { "Bearer ${cfg.ocr_api_key.trim()}" } else { "" }
+    let resp: HttpApiResponse = OcrTransport.post_json(url, auth, "", body, 90u64)
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        let detail: str = if !resp.error.is_empty() { resp.error } else { resp.body }
+        return HandwritingConvertResponse {
+            ok: false,
+            markdown: "",
+            model: model,
+            provider: provider,
+            error: "Ollama vision request failed (HTTP ${resp.status}): ${safe_slice(detail, 0u64, 240u64)}",
+        }
+    }
+    let parsed: OllamaChatResponse = std.json.decode<OllamaChatResponse>(resp.body) catch {
+        std.json.Bad { .. } => return HandwritingConvertResponse {
+            ok: false,
+            markdown: "",
+            model: model,
+            provider: provider,
+            error: "Could not parse Ollama vision response.",
+        },
+    }
+    let raw_text: str = if !parsed.message.content.trim().is_empty() {
+        parsed.message.content.clone()
+    } else {
+        parsed.response.clone()
+    }
+    HandwritingConvertResponse {
+        ok: true,
+        markdown: clean_ocr_markdown(raw_text),
+        model: model,
+        provider: provider,
+        error: "",
+    }
+}
