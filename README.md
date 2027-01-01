@@ -162,12 +162,31 @@ curl -s http://127.0.0.1:8080/api/health | jq '.status, .issues'
 
 Canopy is a real-world web app written in **[Blood](https://github.com/anomalyco/blood)** (`0.0.28`), taking advantage of its native performance, effect system, and compile-time safety:
 
+### Why Blood
+
+I picked Blood because I wanted to build a real, daily-use project in a newer systems language instead of defaulting to Python or Node — and a local-first personal server is an ideal fit:
+
+- **One tiny binary for a Raspberry Pi 5** — No interpreter, no Node runtime, and ~5–20 MB idle RAM, leaving room on an 8 GB Pi for `llama-server` handwriting OCR.
+- **Safety that catches real bugs before runtime** — Explicit `needs { ... }` / `fails { ... }` effect signatures, `shareable service` thread checks, and linear `AtomicFile` handles forced clean boundaries between the HTTP reactor, file watcher, and background Git/Google Calendar sync worker.
+- **Built-in testing without live external services** — Modeling `GcalTransport`, `OcrTransport`, and `StateStore` as Blood services made it straightforward to swap in mocks and run full HTTP loopback tests.
+
+### How Canopy Uses Blood
+
 - **Small, fast native binary** — Compiles directly to a single ~2 MB executable with no runtime/interpreter, ~5–20 MB idle RAM, and sub-millisecond cached API responses (`~0.5–1 ms` for `/api/state` and cached `/api/notes/daily/{date}`), leaving headroom for `llama-server` on an 8 GB Raspberry Pi 5.
 - **Capability-based effects & mockable services** — Core side effects are declared explicitly with `needs { ... }` / `fails { ... }` and modeled as services (`StateStore`, `WatchSignalStore`, `GcalTransport`, `OcrTransport`). Production wires live layers in `main.blood`; `app_tests.blood` swaps in mock layers (such as `MockOcrTransport`) and `http.Call.Loopback` to test routes end-to-end without touching live calendars or vision servers.
 - **Compile-time concurrency safety** — The HTTP reactor, native file-watcher thread (`canopy-watch`), and background Git/Google Calendar sync worker (`canopy-sync`) share state through `shareable service` traits and `std.sync.Shared<std.sync.Mutex<...>>`. Blood rejects unsafe captures across thread boundaries at compile time (for example, resolving `TMPDIR` in `main` before spawning the worker so `GcalTransport.Live` drops `std.sys.Env`).
 - **Linear handles for crash-safe writes** — Private config, Google Calendar ledger, and ephemeral key/request files use `std.sys.AtomicFile` (mode `0600`). Because `AtomicFile` is a linear type, the compiler requires every exit path to either `commit` or `abort` it — preventing leaked temp files or truncated writes.
 - **Official Blood packages** — Uses `http` (router, typed `@derive(std.Json)` payloads, Server-Sent Events hub, reactor ticker, loopback tests) and `watch` (native file-system watching for instant Obsidian reloads).
 - **Verified with built-in tooling** — Ships clean under `blood check`, `blood lint` (`0` findings), `blood lint --dead` (`0` dead definitions), and `blood test` (`18/18` passing).
+
+### Built with Antigravity
+
+Canopy was built iteratively with **[Google Antigravity](https://antigravity.google)** as a coding and verification partner — guiding the design and priorities while delegating implementation, checks, and live UI testing:
+
+- **Design-first iteration** — Started from a clear spec (Obsidian-compatible Markdown, GitHub sync, calm nature theme, no emojis, usable on Mac/iPad/iPhone) and refined UX directly from screenshots and real-device feedback (such as switching Weekly to a selectable single-day default and improving iPad handwriting palm rejection).
+- **Fast Blood feedback loop** — Used Blood's compiler, `blood lint`, `blood lint --dead`, and `blood test` on every change, catching concurrency, linearity, and permission issues (`0600` atomic writes, git job locks) early.
+- **Live browser verification** — Tested responsive layouts, themes, and the Weekly `Day | Week` toggle across desktop (`1280×800`) and iPhone (`390×844`) viewports against the live Tailscale HTTPS server before pushing.
+- **Incremental, reviewable commits** — Built and verified upgrades one at a time (atomic writes, snapshot/backlink caching, background sync worker, `/api/health`, attachment serving, `llama.cpp` OCR, and the Raspberry Pi 5 setup script), reviewing diffs after batches to catch edge cases.
 
 ## Architecture
 
