@@ -315,6 +315,7 @@ pub fn main() needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, s
             sync: initial_sync,
             timer: initial_timer,
             revision: 1u64,
+            started_ms: now_wall_ms(),
         })
         defer std.sync.Shared.release_mutex(move shared_state)
 

@@ -793,6 +793,10 @@ priv layer MockOcrTransport: OcrTransport {
         }
         HttpApiResponse { status: 404u16, body: "unknown", error: "" }
     }
+
+    fn probe(url: str, _timeout_sec: u64) -> u16 {
+        if url.contains("/v1/models") { 200u16 } else { 0u16 }
+    }
 }
 
 test "handwriting OCR markdown cleanup and HTTP endpoint (Ollama, OpenAI, Gemini)" {
@@ -1107,6 +1111,108 @@ test "background sync worker steps push dirty vaults, queue SSE reasons, and nev
             save_all_tasks(cfg, [TaskItem { id: "t_worker", title: "Changed again" }])?
             run_sync_worker_steps()
             assert WatchSignalStore.take_reasons().len() == 0u64
+        }
+    }
+}
+
+test "health endpoint reports vault, sync jobs, cache and optional vision server reachability" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-health-")?
+        defer { tmp.close() ?? () }
+
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        std.sys.Fs.make_dir_all(repo_dir)?
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            subfolder: "",
+            auto_sync_minutes: 0u64,
+            commit_message_prefix: "vault backup",
+            pull_before_push: true,
+            ocr_provider: "openai",
+            ocr_endpoint: "http://127.0.0.1:8081",
+            ocr_model: "qwen-test",
+        }
+        seed_vault_if_empty(cfg)?
+        save_all_tasks(cfg, [TaskItem { id: "t_h1", title: "Health one" }, TaskItem { id: "t_h2", title: "Health two" }])?
+
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg.clone(),
+            sync: SyncRecord {},
+            timer: TimerState {},
+            started_ms: now_wall_ms() - 5000u64,
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide { StateStore.Shared(s2), GcalTransport.Live, MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+            // Healthy: fast path does not probe the vision server
+            let r1: http.Response = http.call(http.Method.Get, "/api/health")
+            assert r1.status == 200u16
+            let h1: HealthReport = std.json.decode<HealthReport>(r1.body.as_bytes().to_str()?)?
+            assert h1.status == "ok"
+            assert h1.version == CANOPY_VERSION
+            assert h1.uptime_sec >= 5u64
+            assert h1.vault.exists
+            assert h1.vault.tasks == 2u64
+            assert !h1.ocr.probed
+            assert h1.issues.len() == 0u64
+            assert !h1.git.busy
+
+            // Second call is served from the in-memory vault snapshot
+            let r1b: http.Response = http.call(http.Method.Get, "/api/health")
+            let h1b: HealthReport = std.json.decode<HealthReport>(r1b.body.as_bytes().to_str()?)?
+            assert h1b.cache.hits >= 1u64
+            assert h1b.cache.snapshot_cached
+
+            // Opt-in probe: reachable vision server
+            let r2: http.Response = http.call(http.Method.Get, "/api/health?probe=1")
+            let h2: HealthReport = std.json.decode<HealthReport>(r2.body.as_bytes().to_str()?)?
+            assert h2.ocr.probed
+            assert h2.ocr.reachable
+            assert h2.status == "ok"
+
+            // Unreachable vision server degrades status with a readable issue
+            let down_ocr: AppConfig = cfg.clone()
+            down_ocr.ocr_provider = "ollama"
+            down_ocr.ocr_endpoint = "http://127.0.0.1:1"
+            StateStore.set_config(down_ocr)
+            let r3: http.Response = http.call(http.Method.Get, "/api/health?probe=1")
+            assert r3.status == 200u16
+            let h3: HealthReport = std.json.decode<HealthReport>(r3.body.as_bytes().to_str()?)?
+            assert h3.status == "degraded"
+            assert !h3.ocr.reachable
+            assert h3.issues.len() == 1u64
+            assert h3.issues[0u64].contains("not reachable")
+
+            // A failed git sync is surfaced
+            StateStore.set_config(cfg.clone())
+            StateStore.set_sync(SyncRecord { last_sync_ok: false, last_sync_message: "push rejected" })
+            let r4: http.Response = http.call(http.Method.Get, "/api/health")
+            let h4: HealthReport = std.json.decode<HealthReport>(r4.body.as_bytes().to_str()?)?
+            assert h4.status == "degraded"
+            assert !h4.git.ok
+            assert h4.issues[0u64].contains("push rejected")
+
+            // Busy jobs are visible to dashboards
+            StateStore.set_sync(SyncRecord {})
+            assert StateStore.try_acquire_job("git")
+            let r5: http.Response = http.call(http.Method.Get, "/api/health")
+            let h5: HealthReport = std.json.decode<HealthReport>(r5.body.as_bytes().to_str()?)?
+            assert h5.git.busy
+            StateStore.release_job("git")
+
+            // Missing vault folder reports down with HTTP 503 (systemd / uptime monitors can alert)
+            let gone: AppConfig = cfg.clone()
+            gone.repo_path = std.path.join(tmp.path(), "does-not-exist")
+            StateStore.set_config(gone)
+            let r6: http.Response = http.call(http.Method.Get, "/api/health")
+            assert r6.status == 503u16
+            let h6: HealthReport = std.json.decode<HealthReport>(r6.body.as_bytes().to_str()?)?
+            assert h6.status == "down"
+            assert !h6.vault.exists
         }
     }
 }

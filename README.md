@@ -136,6 +136,14 @@ Then open `https://<your-machine>.<tailnet>.ts.net/` on your iPhone or iPad and 
 
   Create a task triggered **At log on** running `powershell.exe` with arguments `-WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\path\to\canopy\run.ps1"`.
 
+### Health Check
+
+`GET /api/health` returns a JSON status (`ok`, `degraded`, or `down` with HTTP `503`) covering uptime, vault counts, Git / Obsidian Git / Google Calendar sync state, in-memory cache stats, and any issues. Add `?probe=1` to also check that the handwriting vision server is reachable (one request, max 2 seconds).
+
+```sh
+curl -s http://127.0.0.1:8080/api/health | jq '.status, .issues'
+```
+
 ## Architecture
 
 ```text

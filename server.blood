@@ -44,6 +44,7 @@ pub struct ServerState {
     pub cache_misses: u64 = 0u64,
     pub git_busy: bool = false,
     pub gcal_busy: bool = false,
+    pub started_ms: u64 = 0u64,
 }
 
 pub shareable service StateStore {
@@ -71,6 +72,8 @@ pub shareable service StateStore {
     fn set_git_cache(move c: GitCache)
     fn try_acquire_job(kind: str) -> bool
     fn release_job(kind: str)
+    fn is_job_busy(kind: str) -> bool
+    fn get_started_ms() -> u64
 }
 
 pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>): StateStore {
@@ -199,6 +202,12 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
                 s.git_busy = false
             }
         })
+    }
+    fn is_job_busy(kind: str) -> bool {
+        std.sync.Shared.with_mutex(state, { mut s => if kind == "gcal" { s.gcal_busy } else { s.git_busy } })
+    }
+    fn get_started_ms() -> u64 {
+        std.sync.Shared.with_mutex(state, { mut s => s.started_ms })
     }
 }
 
@@ -500,12 +509,10 @@ priv fn extract_query_param(raw_q: str, key: str) -> str {
     ""
 }
 
-priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let cfg: AppConfig = StateStore.get_config()
-    let sync: SyncRecord = StateStore.get_sync()
-    let obs_sync: SyncRecord = StateStore.get_obsidian_sync()
+// Parsed vault contents, served from memory until a write/watch event invalidates it.
+priv fn load_vault_cached(cfg: AppConfig) -> VaultCache needs { StateStore, std.sys.Fs } {
     let vroot: str = vault_root(cfg)
-    let vault: VaultCache = match StateStore.get_vault_cache(vroot) {
+    match StateStore.get_vault_cache(vroot) {
         .Some(c) => c,
         .None => {
             let rev_before: u64 = StateStore.get_revision()
@@ -520,6 +527,14 @@ priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, st
             fresh
         },
     }
+}
+
+priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let cfg: AppConfig = StateStore.get_config()
+    let sync: SyncRecord = StateStore.get_sync()
+    let obs_sync: SyncRecord = StateStore.get_obsidian_sync()
+    let vroot: str = vault_root(cfg)
+    let vault: VaultCache = load_vault_cached(cfg)
     let tasks: Vec<TaskItem> = vault.tasks.clone()
     let lists: Vec<CustomList> = vault.lists.clone()
     let events: Vec<CalendarEvent> = vault.events.clone()
@@ -557,6 +572,120 @@ priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, st
         gcal_status: gcal_st,
         server_date: today_iso_date(),
         revision: rev,
+    }
+}
+
+priv fn ocr_probe_url(cfg: AppConfig) -> str {
+    let provider: str = if cfg.ocr_provider.trim().is_empty() { "ollama" } else { cfg.ocr_provider.trim() }
+    let endpoint: str = trim_trailing_slash(if cfg.ocr_endpoint.trim().is_empty() { "http://127.0.0.1:11434" } else { cfg.ocr_endpoint.trim() })
+    if provider == "gemini" {
+        ""
+    } else if provider == "openai" {
+        if endpoint.ends_with("/v1") { "${endpoint}/models" } else { "${endpoint}/v1/models" }
+    } else {
+        "${endpoint}/api/tags"
+    }
+}
+
+// Read-only status for systemd watchdogs / dashboards. `probe_ocr` makes one
+// short (<= 2s) request to the vision server; it is opt-in so plain health
+// checks stay instant.
+pub fn build_health_report(probe_ocr: bool) -> HealthReport needs { StateStore, OcrTransport, std.sys.Fs, std.sys.Clock } {
+    let cfg: AppConfig = StateStore.get_config()
+    let sync: SyncRecord = StateStore.get_sync()
+    let obs_sync: SyncRecord = StateStore.get_obsidian_sync()
+    let gcal: GcalSyncStatus = make_gcal_status(cfg, StateStore.get_gcal_status())
+    let now_ms: u64 = now_wall_ms()
+    let started: u64 = StateStore.get_started_ms()
+    let issues: Vec<str> = []
+
+    let vroot: str = vault_root(cfg)
+    let vault_exists: bool = std.sys.Fs.exists(vroot) catch { std.sys.IoError { .. } => false }
+    let vault: VaultCache = load_vault_cached(cfg)
+    if !vault_exists {
+        issues.push("Vault folder is missing: ${vroot}")
+    }
+    if !sync.last_sync_ok {
+        issues.push("Last vault sync failed: ${sync.last_sync_message}")
+    }
+    let obs_enabled: bool = has_obsidian_repo(cfg)
+    if obs_enabled && !obs_sync.last_sync_ok {
+        issues.push("Last Obsidian Git sync failed: ${obs_sync.last_sync_message}")
+    }
+    if gcal.enabled && !gcal.last_sync_ok {
+        issues.push("Last Google Calendar sync failed: ${gcal.last_sync_message}")
+    }
+    if gcal.enabled && !gcal.has_credentials {
+        issues.push("Google Calendar sync is enabled but has no credentials.")
+    }
+
+    let provider: str = if cfg.ocr_provider.trim().is_empty() { "ollama" } else { cfg.ocr_provider.trim() }
+    let probe_url: str = ocr_probe_url(cfg)
+    let probed: bool = probe_ocr && !probe_url.is_empty()
+    let reachable: bool = if probed {
+        let code: u16 = OcrTransport.probe(probe_url, 2u64)
+        code >= 200u16 && code < 500u16
+    } else {
+        false
+    }
+    if probed && !reachable {
+        issues.push("Handwriting vision server is not reachable at ${cfg.ocr_endpoint}")
+    }
+
+    let cache: VaultCacheStats = StateStore.get_cache_stats()
+    let status: str = if !vault_exists { "down" } else if issues.len() > 0u64 { "degraded" } else { "ok" }
+    HealthReport {
+        status: status,
+        version: CANOPY_VERSION,
+        uptime_sec: if started > 0u64 && now_ms >= started { (now_ms - started) / 1000u64 } else { 0u64 },
+        revision: StateStore.get_revision(),
+        server_date: today_iso_date(),
+        vault: HealthVault {
+            root: vroot,
+            exists: vault_exists,
+            tasks: vault.tasks.len(),
+            lists: vault.lists.len(),
+            events: vault.events.len(),
+            pomodoro_sessions: vault.pomodoro.sessions.len(),
+        },
+        git: HealthJob {
+            enabled: cfg.auto_sync_minutes > 0u64,
+            ok: sync.last_sync_ok,
+            busy: StateStore.is_job_busy("git"),
+            last_sync_at: sync.last_sync_at.clone(),
+            last_sync_ms: sync.last_sync_ms,
+            message: sync.last_sync_message.clone(),
+        },
+        obsidian_git: HealthJob {
+            enabled: obs_enabled,
+            ok: obs_sync.last_sync_ok,
+            busy: false,
+            last_sync_at: obs_sync.last_sync_at.clone(),
+            last_sync_ms: obs_sync.last_sync_ms,
+            message: obs_sync.last_sync_message.clone(),
+        },
+        gcal: HealthJob {
+            enabled: gcal.enabled,
+            ok: gcal.last_sync_ok,
+            busy: StateStore.is_job_busy("gcal"),
+            last_sync_at: gcal.last_sync_at.clone(),
+            last_sync_ms: gcal.last_sync_ms,
+            message: gcal.last_sync_message.clone(),
+        },
+        cache: HealthCache {
+            hits: cache.hits,
+            misses: cache.misses,
+            snapshot_cached: cache.cached,
+            git_status_cached: cache.git_cached,
+        },
+        ocr: HealthOcr {
+            provider: provider,
+            endpoint: cfg.ocr_endpoint.clone(),
+            model: cfg.ocr_model.clone(),
+            probed: probed,
+            reachable: reachable,
+        },
+        issues: issues,
     }
 }
 
@@ -726,6 +855,7 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Get, "/api/state", 10u32)?
     b.add(http.Method.Get, "/api/config", 11u32)?
     b.add(http.Method.Put, "/api/config", 12u32)?
+    b.add(http.Method.Get, "/api/health", 13u32)?
 
     // Custom Lists & their checklist items
     b.add(http.Method.Post, "/api/lists", 20u32)?
@@ -799,6 +929,12 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             http.Response.json(200u16, snap)
         },
         11u32 => http.Response.json(200u16, redact_config_secrets(cfg)),
+        13u32 => {
+            let raw_q: str = std.text.from_utf8_lossy(req.query())
+            let probe: bool = extract_query_param(raw_q, "probe") == "1"
+            let report: HealthReport = build_health_report(probe)
+            http.Response.json(if report.status == "down" { 503u16 } else { 200u16 }, report)
+        },
         12u32 => {
             let body: ConfigUpdateRequest = try { req.json<ConfigUpdateRequest>()? } catch {
                 http.Answered { answer } => return answer,

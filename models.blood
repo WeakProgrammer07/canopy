@@ -449,3 +449,62 @@ pub struct OkResponse {
     pub ok: bool = true,
     pub id: str = "",
 }
+
+// =========================================================================
+// Health / metrics (GET /api/health)
+// =========================================================================
+
+pub const CANOPY_VERSION: str = "0.1.0"
+
+@derive(std.Json, Eq)
+pub struct HealthVault {
+    pub root: str = "",
+    pub exists: bool = false,
+    pub tasks: u64 = 0u64,
+    pub lists: u64 = 0u64,
+    pub events: u64 = 0u64,
+    pub pomodoro_sessions: u64 = 0u64,
+}
+
+@derive(std.Json, Eq)
+pub struct HealthJob {
+    pub enabled: bool = false,
+    pub ok: bool = true,
+    pub busy: bool = false,
+    pub last_sync_at: str = "",
+    pub last_sync_ms: u64 = 0u64,
+    pub message: str = "",
+}
+
+@derive(std.Json, Eq, Copy)
+pub struct HealthCache {
+    pub hits: u64 = 0u64,
+    pub misses: u64 = 0u64,
+    pub snapshot_cached: bool = false,
+    pub git_status_cached: bool = false,
+}
+
+@derive(std.Json, Eq)
+pub struct HealthOcr {
+    pub provider: str = "",
+    pub endpoint: str = "",
+    pub model: str = "",
+    pub probed: bool = false,
+    pub reachable: bool = false,
+}
+
+@derive(std.Json, Eq)
+pub struct HealthReport {
+    pub status: str = "ok",
+    pub version: str = "",
+    pub uptime_sec: u64 = 0u64,
+    pub revision: u64 = 0u64,
+    pub server_date: str = "",
+    pub vault: HealthVault = HealthVault {},
+    pub git: HealthJob = HealthJob {},
+    pub obsidian_git: HealthJob = HealthJob {},
+    pub gcal: HealthJob = HealthJob {},
+    pub cache: HealthCache = HealthCache {},
+    pub ocr: HealthOcr = HealthOcr {},
+    pub issues: Vec<str> = [],
+}

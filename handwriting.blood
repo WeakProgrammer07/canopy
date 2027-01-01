@@ -7,6 +7,8 @@ namespace canopy
 
 pub service OcrTransport {
     fn post_json(url: str, auth_header: str, api_key_header: str, body: str, timeout_sec: u64) -> HttpApiResponse
+    // Plain GET used only for reachability checks; returns the HTTP status (0 = unreachable).
+    fn probe(url: str, timeout_sec: u64) -> u16
 }
 
 pub layer OcrTransport.Live: OcrTransport needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } {
@@ -92,7 +94,42 @@ pub layer OcrTransport.Live: OcrTransport needs { std.sys.Process, std.sys.Fs, s
             },
         }
     }
+
+    fn probe(url: str, timeout_sec: u64) -> u16 {
+        let safe_timeout: u64 = if timeout_sec == 0u64 { 2u64 } else { timeout_sec }
+        let cmd: std.sys.Command = std.sys.command("curl")
+        std.sys.arg(mut cmd, "-sS")
+        std.sys.arg(mut cmd, "--max-time")
+        std.sys.arg(mut cmd, "$safe_timeout")
+        std.sys.arg(mut cmd, "-w")
+        std.sys.arg(mut cmd, "\n%{http_code}")
+        std.sys.arg(mut cmd, url)
+        std.sys.timeout(mut cmd, (safe_timeout + 3u64) * 1_000_000_000u64)
+        let res: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+        match res {
+            .Ok(out) => {
+                if out.timed_out {
+                    return 0u16
+                }
+                let raw: str = out.stdout.replace("\r\n", "\n")
+                let last_nl: Result<u64, std.NotFound> = try raw.rfind("\n")
+                match last_nl {
+                    .Ok(idx) => {
+                        let status_str: str = safe_slice(raw, idx + 1u64, raw.len()).trim()
+                        let parsed_u64: u64 = std.num.parse_u64(status_str) catch {
+                            std.Malformed { .. } => 0u64,
+                            std.Overflow { .. } => 0u64,
+                        }
+                        if parsed_u64 <= 999u64 { parsed_u64.to_u16() } else { 0u16 }
+                    },
+                    .Err(_) => 0u16,
+                }
+            },
+            .Err(_) => 0u16,
+        }
+    }
 }
+
 
 // =========================================================================
 // Wire Structs (Ollama / OpenAI / Gemini)
