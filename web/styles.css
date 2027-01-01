@@ -1246,6 +1246,117 @@ button {
   border: 1.5px solid var(--muted);
 }
 
+/* Weekly Day / Full Week Switch */
+.weekly-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+
+.weekly-mode-btn {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+.weekly-mode-btn:hover {
+  color: var(--text);
+}
+
+.weekly-mode-btn.is-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+/* Weekly Day Mode (default across all screen sizes) */
+.week-timeline-wrap.is-day-mode {
+  min-width: 0;
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-head {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-gutter-head {
+  display: none;
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-day-head {
+  min-height: 56px;
+  padding: 8px 4px 6px;
+  border-inline-end: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  position: relative;
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-day-head.is-active-day {
+  background: var(--accent-soft);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.week-timeline-wrap.is-day-mode .week-head-dots {
+  display: flex;
+  gap: 3px;
+  justify-content: center;
+  margin-top: 2px;
+  min-height: 5px;
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-allday {
+  grid-template-columns: 52px minmax(0, 1fr);
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-allday-cell:not(.is-active-day) {
+  display: none;
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-allday-cell.is-active-day {
+  border-inline-end: none;
+  background: var(--surface);
+  padding: 6px 10px;
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-body {
+  grid-template-columns: 52px minmax(0, 1fr);
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-col:not(.is-active-day) {
+  display: none;
+}
+
+.week-timeline-wrap.is-day-mode .week-timeline-col.is-active-day {
+  border-inline-end: none;
+  background: var(--surface);
+}
+
+.week-timeline-wrap.is-day-mode .wt-event {
+  padding: 5px 8px;
+  gap: 2px;
+}
+
+.week-timeline-wrap.is-day-mode .wt-event-time {
+  font-size: 0.74rem;
+}
+
+.week-timeline-wrap.is-day-mode .wt-event-title {
+  font-size: 0.85rem;
+}
+
 /* Weekly Header Typography */
 .week-day {
   font-size: 0.73rem;
@@ -2960,88 +3071,6 @@ dialog.modal::backdrop {
     justify-content: center;
     flex-wrap: wrap;
     margin-top: 2px;
-  }
-
-  /* Weekly Timeline: collapse to a single selected day on narrow screens */
-  .week-timeline-scroll {
-    overflow-x: visible;
-  }
-
-  .week-timeline-wrap {
-    min-width: 0;
-  }
-
-  .week-timeline-head {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-  }
-
-  .week-timeline-gutter-head {
-    display: none;
-  }
-
-  .week-timeline-day-head {
-    min-height: 56px;
-    padding: 8px 2px 6px;
-    border-inline-end: none;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 2px;
-    position: relative;
-  }
-
-  .week-timeline-day-head.is-active-day {
-    background: var(--accent-soft);
-    box-shadow: inset 0 -2px 0 var(--accent);
-  }
-
-  .week-head-dots {
-    display: flex;
-    gap: 3px;
-    justify-content: center;
-    margin-top: 2px;
-    min-height: 5px;
-  }
-
-  .week-timeline-allday {
-    grid-template-columns: 48px minmax(0, 1fr);
-  }
-
-  .week-timeline-allday-cell:not(.is-active-day) {
-    display: none;
-  }
-
-  .week-timeline-allday-cell.is-active-day {
-    border-inline-end: none;
-    background: var(--surface);
-    padding: 6px 8px;
-  }
-
-  .week-timeline-body {
-    grid-template-columns: 48px minmax(0, 1fr);
-  }
-
-  .week-timeline-col:not(.is-active-day) {
-    display: none;
-  }
-
-  .week-timeline-col.is-active-day {
-    border-inline-end: none;
-    background: var(--surface);
-  }
-
-  .wt-event {
-    padding: 5px 8px;
-    gap: 2px;
-  }
-
-  .wt-event-time {
-    font-size: 0.74rem;
-  }
-
-  .wt-event-title {
-    font-size: 0.85rem;
   }
 
   .field-grid-2, .field-grid-3 {

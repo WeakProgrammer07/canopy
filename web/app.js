@@ -123,6 +123,7 @@ const state = {
   activeView: 'calendar', // 'calendar' | 'weekly' | 'tasks' | 'timer' | 'list:<id>'
   calCursor: todayPlainIso(),
   weeklyCursor: todayPlainIso(),
+  weeklyMode: localStorage.getItem('canopy-weekly-mode') === 'week' ? 'week' : 'day',
   selectedDate: todayPlainIso(),
   searchQuery: '',
   taskScope: 'all',
@@ -1056,7 +1057,8 @@ function renderWeeklyTimeline(board, weekStart, today) {
   const scroller = document.createElement('div');
   scroller.className = 'week-timeline-scroll';
   const wrap = document.createElement('div');
-  wrap.className = 'week-timeline-wrap';
+  const isDayMode = (state.weeklyMode || 'day') !== 'week';
+  wrap.className = `week-timeline-wrap${isDayMode ? ' is-day-mode' : ''}`;
 
   // Header row
   const head = document.createElement('div');
@@ -1239,6 +1241,13 @@ function renderWeekly() {
   const label = document.getElementById('weekly-period-label');
   const today = todayPlainIso();
   const cursorIso = state.weeklyCursor || today;
+  const mode = state.weeklyMode === 'week' ? 'week' : 'day';
+
+  for (const btn of document.querySelectorAll('[data-weekly-mode]')) {
+    const active = btn.dataset.weeklyMode === mode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
 
   board.innerHTML = '';
 
@@ -3453,6 +3462,14 @@ function bindEvents() {
   });
   document.getElementById('weekly-open-note').addEventListener('click', () => openDailyNoteForDate(state.selectedDate));
   document.getElementById('weekly-add-event').addEventListener('click', () => openEventDialog(null, state.selectedDate, 'weekly'));
+  for (const modeBtn of document.querySelectorAll('[data-weekly-mode]')) {
+    modeBtn.addEventListener('click', () => {
+      const next = modeBtn.dataset.weeklyMode === 'week' ? 'week' : 'day';
+      state.weeklyMode = next;
+      try { localStorage.setItem('canopy-weekly-mode', next); } catch (_) {}
+      renderWeekly();
+    });
+  }
 
   // Daily Notes controls
   document.getElementById('notes-prev-day').addEventListener('click', () => openDailyNoteForDate(addDaysIso(state.noteDate, -1)));
