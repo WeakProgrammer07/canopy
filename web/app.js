@@ -2167,6 +2167,7 @@ function renderNotePreviewInto(container, markdown, wikilinks = []) {
   }
   const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n');
   let listEl = null;
+  let paraEl = null;
 
   const flushList = () => {
     if (listEl) {
@@ -2174,34 +2175,46 @@ function renderNotePreviewInto(container, markdown, wikilinks = []) {
       listEl = null;
     }
   };
+  const flushPara = () => {
+    if (paraEl) {
+      container.appendChild(paraEl);
+      paraEl = null;
+    }
+  };
 
   for (const raw of lines) {
     const trimmed = raw.trim();
     if (!trimmed) {
       flushList();
+      flushPara();
       continue;
     }
     if (trimmed.startsWith('### ')) {
       flushList();
+      flushPara();
       const h = document.createElement('h3');
       appendInlineMarkdown(h, trimmed.slice(4), linkMap);
       container.appendChild(h);
     } else if (trimmed.startsWith('## ')) {
       flushList();
+      flushPara();
       const h = document.createElement('h2');
       appendInlineMarkdown(h, trimmed.slice(3), linkMap);
       container.appendChild(h);
     } else if (trimmed.startsWith('# ')) {
       flushList();
+      flushPara();
       const h = document.createElement('h1');
       appendInlineMarkdown(h, trimmed.slice(2), linkMap);
       container.appendChild(h);
     } else if (trimmed.startsWith('> ')) {
       flushList();
+      flushPara();
       const bq = document.createElement('blockquote');
       appendInlineMarkdown(bq, trimmed.slice(2), linkMap);
       container.appendChild(bq);
     } else if (/^[-*]\s+/.test(trimmed)) {
+      flushPara();
       if (!listEl) listEl = document.createElement('ul');
       const li = document.createElement('li');
       const body = trimmed.replace(/^[-*]\s+/, '');
@@ -2220,12 +2233,16 @@ function renderNotePreviewInto(container, markdown, wikilinks = []) {
       listEl.appendChild(li);
     } else {
       flushList();
-      const p = document.createElement('p');
-      appendInlineMarkdown(p, trimmed, linkMap);
-      container.appendChild(p);
+      if (!paraEl) {
+        paraEl = document.createElement('p');
+      } else {
+        paraEl.appendChild(document.createElement('br'));
+      }
+      appendInlineMarkdown(paraEl, trimmed, linkMap);
     }
   }
   flushList();
+  flushPara();
 
   if (container.childNodes.length === 0) {
     const empty = document.createElement('p');

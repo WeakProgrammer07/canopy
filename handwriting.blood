@@ -242,7 +242,7 @@ priv fn build_handwriting_prompt(date: str) -> str {
     } else {
         ""
     }
-    "Transcribe the handwritten notes in this image word-for-word into clean Obsidian-compatible Markdown.${date_hint} Preserve headings (#, ##), bullet points (- ), checkboxes (- [ ] or - [x]), numbered lists, quotes (> ), math equations (LaTeX $...$ or $$...$$), and [[wikilinks]] if written. Do not guess missing words, do not add emojis, commentary, or explanations—output ONLY the transcribed Markdown. If the image is blank, output an empty string."
+    "Transcribe the handwritten notes in this image word-for-word into clean Obsidian-compatible Markdown.${date_hint} Strictly preserve the vertical layout and line spacing: put each visually separate handwritten line on its own line (use a newline between lines), and insert a blank line (double newline) wherever there is a visible empty line or vertical gap between paragraphs, headings, or sections. Do not merge separate lines into one paragraph. Preserve headings (#, ##), bullet points (- ), checkboxes (- [ ] or - [x]), numbered lists, quotes (> ), math equations (LaTeX $...$ or $$...$$), and [[wikilinks]] if written. Do not guess missing words, do not add emojis, commentary, or explanations—output ONLY the transcribed Markdown. If the image is blank, output an empty string."
 }
 
 priv fn build_openai_vision_body(model: str, prompt: str, raw_b64: str) -> str {

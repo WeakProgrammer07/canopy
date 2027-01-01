@@ -2749,17 +2749,17 @@ body.is-handwriting .notes-rail {
   background-image: repeating-linear-gradient(
     to bottom,
     transparent 0,
-    transparent 35px,
-    var(--border) 35px,
-    var(--border) 36px
+    transparent 47px,
+    var(--border) 47px,
+    var(--border) 48px
   );
-  background-position: 0 12px;
+  background-position: 0 0;
 }
 
 .handwrite-stage.is-dots {
   background-image: radial-gradient(circle, var(--border-strong) 1px, transparent 1px);
-  background-size: 24px 24px;
-  background-position: 12px 12px;
+  background-size: 28px 28px;
+  background-position: 14px 14px;
 }
 
 .handwrite-canvas {
