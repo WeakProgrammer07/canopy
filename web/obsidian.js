@@ -1,6 +1,6 @@
 /* =========================================================================
-   Canopy — Obsidian Vault Workspace & Markdown / KaTeX Renderer
-   Zero emojis · Crisp inline SVGs · XSS-safe Markdown rendering
+   Canopy — Obsidian Vault Workspace (CodeMirror 6 True Live Preview)
+   Zero emojis · Crisp inline SVGs · XSS-safe KaTeX & Markdown rendering
    ========================================================================= */
 
 (() => {
@@ -32,17 +32,18 @@
     mobileExplorerOpen: false,
     inspectorOpen: loadInspectorPref(),
     mode: loadModePref(), // 'live' | 'source'
-    liveEdit: null, // { start, end, isAppend, blockEl, textarea }
 
     activePath: '',
     activeKind: '', // 'note' | 'asset'
     currentNote: null,
     content: '',
+    extractedHeadings: [],
     dirty: false,
     saving: false,
     openSeq: 0,
     saveTimer: null,
-    previewTimer: null,
+    outlineTimer: null,
+    flashTimer: null,
     searchTimer: null,
     gitBusy: false,
 
@@ -59,6 +60,10 @@
     // Delete pending target
     pendingDelete: null, // { path, kind, name }
   };
+
+  // CodeMirror 6 runtime instances
+  let cmView = null;
+  let cmRuntime = null; // initialized lazily once window.CanopyCM6 is available
 
   function loadExpandedFolders() {
     try {
@@ -215,6 +220,10 @@
     return Boolean(sec && !sec.hidden);
   }
 
+  function getEditorContent() {
+    return cmView ? cmView.state.doc.toString() : vState.content;
+  }
+
   function resolveWikilinkInTree(target) {
     const clean = String(target || '').trim().replace(/^\//, '');
     if (!clean) return null;
@@ -241,6 +250,66 @@
       return matches[0].path;
     }
     return null;
+  }
+
+  function parseWikilinkMeta(inner) {
+    const raw = String(inner || '').trim();
+    let targetPart = raw;
+    let alias = '';
+    const pipeIdx = raw.indexOf('|');
+    if (pipeIdx !== -1) {
+      targetPart = raw.slice(0, pipeIdx).trim();
+      alias = raw.slice(pipeIdx + 1).trim();
+    }
+    let target = targetPart;
+    let heading = '';
+    const hashIdx = targetPart.indexOf('#');
+    if (hashIdx !== -1) {
+      target = targetPart.slice(0, hashIdx).trim();
+      heading = targetPart.slice(hashIdx + 1).trim();
+    }
+
+    const displayLabel = alias || (heading && !target ? heading : (heading ? `${target} > ${heading}` : target));
+
+    if (!target && heading) {
+      return { target: '', heading, relPath: vState.activePath, exists: true, displayLabel };
+    }
+
+    let relPath = '';
+    let exists = false;
+    const serverLinks = vState.currentNote?.wikilinks || [];
+    const found = serverLinks.find((w) => (w.target || '').toLowerCase() === target.toLowerCase());
+    if (found) {
+      relPath = found.rel_path || '';
+      exists = Boolean(found.exists);
+    } else {
+      const resolved = resolveWikilinkInTree(target);
+      if (resolved) {
+        relPath = resolved;
+        exists = true;
+      }
+    }
+    return { target, heading, relPath, exists, displayLabel };
+  }
+
+  function navigateWikilink(target, heading, relPath, exists) {
+    if (!target && heading) {
+      scrollToHeading(heading);
+      return;
+    }
+    if (exists && relPath) {
+      openNote(relPath, heading);
+      return;
+    }
+    const fallbackRel = resolveWikilinkInTree(target);
+    if (fallbackRel) {
+      openNote(fallbackRel, heading);
+      return;
+    }
+    if (target) {
+      const defaultName = target.toLowerCase().endsWith('.md') ? target : `${target}.md`;
+      openCreateDialog('file', defaultName);
+    }
   }
 
   // =========================================================================
@@ -282,7 +351,7 @@
   }
 
   // =========================================================================
-  // Full Obsidian Markdown + KaTeX Renderer (XSS-safe)
+  // Safe KaTeX, Table, Inline & Heading Helpers
   // =========================================================================
 
   function renderKatexSafe(expr, displayMode) {
@@ -305,85 +374,10 @@
   }
 
   function buildWikilinkHtml(inner) {
-    const raw = String(inner || '').trim();
-    if (!raw) return '';
-    let targetPart = raw;
-    let alias = '';
-    const pipeIdx = raw.indexOf('|');
-    if (pipeIdx !== -1) {
-      targetPart = raw.slice(0, pipeIdx).trim();
-      alias = raw.slice(pipeIdx + 1).trim();
-    }
-    let target = targetPart;
-    let heading = '';
-    const hashIdx = targetPart.indexOf('#');
-    if (hashIdx !== -1) {
-      target = targetPart.slice(0, hashIdx).trim();
-      heading = targetPart.slice(hashIdx + 1).trim();
-    }
-
-    const displayLabel = alias || (heading && !target ? heading : (heading ? `${target} > ${heading}` : target));
-
-    // Same-note heading link [[#Heading]]
-    if (!target && heading) {
-      return `<button type="button" class="vault-wikilink" data-wl-target="" data-wl-heading="${escapeAttr(heading)}" data-wl-rel="${escapeAttr(vState.activePath)}">${escapeHtml(displayLabel)}</button>`;
-    }
-
-    // Check server-provided wikilinks first, then tree
-    let relPath = '';
-    let exists = false;
-    const serverLinks = vState.currentNote?.wikilinks || [];
-    const found = serverLinks.find((w) => (w.target || '').toLowerCase() === target.toLowerCase());
-    if (found) {
-      relPath = found.rel_path || '';
-      exists = Boolean(found.exists);
-    } else {
-      const resolved = resolveWikilinkInTree(target);
-      if (resolved) {
-        relPath = resolved;
-        exists = true;
-      }
-    }
-
-    const cls = exists ? 'vault-wikilink' : 'vault-wikilink is-missing';
-    return `<button type="button" class="${cls}" data-wl-target="${escapeAttr(target)}" data-wl-heading="${escapeAttr(heading)}" data-wl-rel="${escapeAttr(relPath)}" data-wl-exists="${exists ? '1' : '0'}">${escapeHtml(displayLabel)}</button>`;
-  }
-
-  function buildEmbedHtml(inner) {
-    const raw = String(inner || '').trim();
-    if (!raw) return '';
-    let target = raw;
-    let sizeOrAlt = '';
-    const pipeIdx = raw.indexOf('|');
-    if (pipeIdx !== -1) {
-      target = raw.slice(0, pipeIdx).trim();
-      sizeOrAlt = raw.slice(pipeIdx + 1).trim();
-    }
-    const cleanTarget = target.split('#')[0].trim();
-    const ext = extOf(cleanTarget);
-    const assetUrl = `/api/vault/asset?name=${encodeURIComponent(cleanTarget)}`;
-
-    if (IMAGE_EXTS.has(ext)) {
-      let styleAttr = '';
-      let altText = cleanTarget;
-      const dimMatch = /^(\d+)(?:x(\d+))?$/i.exec(sizeOrAlt);
-      if (dimMatch) {
-        const w = Math.max(24, Math.min(2400, Number(dimMatch[1])));
-        const h = dimMatch[2] ? Math.max(24, Math.min(2400, Number(dimMatch[2]))) : 0;
-        styleAttr = h ? ` style="width:${w}px;height:${h}px;object-fit:contain"` : ` style="width:${w}px"`;
-      } else if (sizeOrAlt) {
-        altText = sizeOrAlt;
-      }
-      return `<figure class="vault-embed-figure"><a href="${escapeAttr(assetUrl)}" target="_blank" rel="noopener noreferrer" class="vault-embed-img-link"><img src="${escapeAttr(assetUrl)}" alt="${escapeAttr(altText)}" loading="lazy" class="vault-embed-img"${styleAttr}></a></figure>`;
-    }
-
-    if (PDF_EXTS.has(ext)) {
-      const label = baseNameOf(cleanTarget);
-      return `<div class="vault-embed-pdf"><div class="vault-embed-pdf-bar"><span class="vault-embed-pdf-name">${escapeHtml(label)}</span><a href="${escapeAttr(assetUrl)}" target="_blank" rel="noopener noreferrer" class="quiet-btn vault-btn-xs">Open PDF</a></div><iframe src="${escapeAttr(assetUrl)}" title="${escapeAttr(label)}" class="vault-embed-pdf-frame" loading="lazy"></iframe></div>`;
-    }
-
-    // Embedded note or other file
-    return buildWikilinkHtml(raw);
+    const meta = parseWikilinkMeta(inner);
+    if (!meta.displayLabel) return '';
+    const cls = meta.exists ? 'vault-wikilink' : 'vault-wikilink is-missing';
+    return `<button type="button" class="${cls}" data-wl-target="${escapeAttr(meta.target)}" data-wl-heading="${escapeAttr(meta.heading)}" data-wl-rel="${escapeAttr(meta.relPath)}" data-wl-exists="${meta.exists ? '1' : '0'}">${escapeHtml(meta.displayLabel)}</button>`;
   }
 
   function renderInline(text) {
@@ -397,39 +391,22 @@
 
     let s = String(text);
 
-    // 1. Inline code: double backticks then single backticks
+    // 1. Inline code
     s = s.replace(/``([^`]+)``/g, (_, code) => stash(`<code>${escapeHtml(code.trim())}</code>`));
     s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
 
-    // 2. Inline LaTeX $...$ (avoid currency like $5 or $5 and $10)
-    // Also handle inline $$...$$ if written inside a line
+    // 2. Inline LaTeX $...$
     s = s.replace(/\$\$([^\n$]+?)\$\$/g, (_, expr) => stash(`<span class="vault-math-inline">${renderKatexSafe(expr, false)}</span>`));
     s = s.replace(/(^|[^\\$])\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\d)/g, (m, pre, expr) => {
       if (!expr.trim()) return m;
       return `${pre}${stash(`<span class="vault-math-inline">${renderKatexSafe(expr, false)}</span>`)}`;
     });
 
-    // 3. Obsidian Embeds ![[...]]
-    s = s.replace(/!\[\[([^\]]+)\]\]/g, (_, inner) => stash(buildEmbedHtml(inner)));
-
-    // 4. Obsidian Wikilinks [[...]]
+    // 3. Obsidian Wikilinks [[...]]
     s = s.replace(/\[\[([^\]]+)\]\]/g, (_, inner) => stash(buildWikilinkHtml(inner)));
 
-    // 5. Standard Markdown Images ![alt](url)
-    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, url) => {
-      const cleanUrl = url.trim();
-      if (/^https?:\/\//i.test(cleanUrl)) {
-        return stash(`<img src="${escapeAttr(cleanUrl)}" alt="${escapeAttr(alt)}" loading="lazy" class="vault-embed-img">`);
-      }
-      if (!cleanUrl.includes('..') && !/^[a-z]+:/i.test(cleanUrl)) {
-        const assetUrl = `/api/vault/asset?name=${encodeURIComponent(cleanUrl)}`;
-        return stash(`<img src="${escapeAttr(assetUrl)}" alt="${escapeAttr(alt)}" loading="lazy" class="vault-embed-img">`);
-      }
-      return stash(escapeHtml(alt));
-    });
-
-    // 6. Standard Markdown Links [label](url) — strict http:/https: only
-    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (m, label, url) => {
+    // 4. Standard Markdown Links [label](url) — strict http:/https: only
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label, url) => {
       const cleanUrl = url.trim();
       if (!/^https?:\/\//i.test(cleanUrl)) {
         return stash(escapeHtml(label));
@@ -437,10 +414,10 @@
       return stash(`<a href="${escapeAttr(cleanUrl)}" target="_blank" rel="noopener noreferrer" class="vault-ext-link">${escapeHtml(label)}</a>`);
     });
 
-    // 7. Escape all remaining raw HTML characters
+    // 5. Escape raw HTML
     s = escapeHtml(s);
 
-    // 8. Inline emphasis & formatting on escaped text
+    // 6. Inline emphasis & formatting
     s = s.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>');
     s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/(^|[\s(])__([^_\n]+?)__(?=[\s).,!?:;]|$)/g, '$1<strong>$2</strong>');
@@ -448,41 +425,12 @@
     s = s.replace(/(^|[\s(])_([^_\n]+?)_(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>');
     s = s.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
     s = s.replace(/==([^=\n]+?)==/g, '<mark class="vault-highlight">$1</mark>');
-
-    // 9. Obsidian inline tags (#tag or #nested/tag)
     s = s.replace(/(^|[\s(])#([A-Za-z][A-Za-z0-9_/-]*)/g, '$1<span class="vault-tag">#$2</span>');
 
-    // 10. Restore stashed tokens (loop to expand nested tokens, e.g. [`code`](url))
     for (let pass = 0; pass < 6 && s.includes('\u0000VT'); pass += 1) {
       s = s.replace(/\u0000VT(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] ?? '');
     }
     return s;
-  }
-
-  function renderEmbedCodeCard(codeText) {
-    const props = {};
-    for (const rawLine of String(codeText || '').split('\n')) {
-      const m = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(rawLine.trim());
-      if (m) {
-        props[m[1].toLowerCase()] = m[2].trim().replace(/^["']|["']$/g, '');
-      }
-    }
-    const url = props.url || '';
-    const title = props.title || url || 'Embedded link';
-    const desc = props.description || '';
-    const validUrl = /^https?:\/\//i.test(url);
-    if (!validUrl) {
-      return `<div class="vault-code-block"><div class="vault-code-head"><span class="vault-code-lang">embed</span></div><pre><code>${escapeHtml(codeText)}</code></pre></div>`;
-    }
-    return `<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer" class="vault-link-card"><div class="vault-link-card-title">${escapeHtml(title)}</div>${desc ? `<div class="vault-link-card-desc">${escapeHtml(desc)}</div>` : ''}<div class="vault-link-card-url">${escapeHtml(url)}</div></a>`;
-  }
-
-  function isTableSeparatorLine(line) {
-    const t = line.trim();
-    if (!t.includes('|') || !t.includes('-')) return false;
-    const cells = splitTableRow(t);
-    if (cells.length === 0) return false;
-    return cells.every((c) => /^:?-{1,}:?$/.test(c.trim()));
   }
 
   function splitTableRow(line) {
@@ -542,11 +490,12 @@
     return cells;
   }
 
-  function isDisplayMathBlockStart(trimmed) {
-    if (!trimmed.startsWith('$$')) return false;
-    if (trimmed === '$$') return true;
-    if (/^\$\$.*\$\$$/.test(trimmed)) return true;
-    return trimmed.indexOf('$$', 2) === -1;
+  function isTableSeparatorLine(line) {
+    const t = String(line || '').trim();
+    if (!t.includes('|') || !t.includes('-')) return false;
+    const cells = splitTableRow(t);
+    if (cells.length === 0) return false;
+    return cells.every((c) => /^:?-{1,}:?$/.test(c.trim()));
   }
 
   function parseAlignments(sepLine) {
@@ -560,208 +509,152 @@
     });
   }
 
-  function renderFrontmatterHtml(fmLines) {
-    const rows = [];
-    for (const line of fmLines) {
-      const m = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
-      if (m) {
-        rows.push(`<div class="vault-fm-row"><span class="vault-fm-key">${escapeHtml(m[1])}</span><span class="vault-fm-val">${escapeHtml(m[2])}</span></div>`);
-      } else if (line.trim()) {
-        rows.push(`<div class="vault-fm-row"><span class="vault-fm-key"></span><span class="vault-fm-val">${escapeHtml(line.trim())}</span></div>`);
-      }
-    }
-    if (rows.length === 0) return '';
-    return `<details class="vault-frontmatter"><summary class="vault-frontmatter-summary">Properties</summary><div class="vault-fm-grid">${rows.join('')}</div></details>`;
-  }
-
-  function renderBlocks(lines, lineOffset, slugCounts, extractedHeadings, wrapLiveBlocks = false) {
-    const out = [];
-    const emit = (html, startIdx, endIdx) => {
-      if (!html) return;
-      if (wrapLiveBlocks) {
-        out.push(`<div class="vault-live-block" data-line-start="${lineOffset + startIdx}" data-line-end="${lineOffset + endIdx}">${html}</div>`);
-      } else {
-        out.push(html);
-      }
-    };
+  function extractHeadingsFromText(text) {
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    const slugCounts = new Map();
+    const headings = [];
     let i = 0;
 
-    // YAML Frontmatter only at document top (lineOffset === 0)
-    if (lineOffset === 0 && lines.length >= 3 && lines[0].trim() === '---') {
-      let endIdx = -1;
+    // Skip YAML frontmatter
+    if (lines.length >= 3 && lines[0].trim() === '---') {
       for (let j = 1; j < lines.length; j += 1) {
         if (lines[j].trim() === '---' || lines[j].trim() === '...') {
-          endIdx = j;
+          i = j + 1;
           break;
         }
       }
-      if (endIdx > 0) {
-        const fmHtml = renderFrontmatterHtml(lines.slice(1, endIdx));
-        if (fmHtml) emit(fmHtml, 0, endIdx + 1);
-        i = endIdx + 1;
-      }
     }
 
-    while (i < lines.length) {
-      const line = lines[i];
-      const trimmed = line.trim();
+    let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
 
-      // Blank line
-      if (!trimmed) {
-        i += 1;
-        continue;
-      }
-
-      const blockStart = i;
-
-      // Fenced code block ``` or ~~~
-      const fenceMatch = /^(`{3,}|~{3,})\s*([^\s`]*)/.exec(trimmed);
-      if (fenceMatch) {
-        const fenceChar = fenceMatch[1][0];
-        const fenceLen = fenceMatch[1].length;
-        const lang = (fenceMatch[2] || '').toLowerCase();
-        const codeLines = [];
-        i += 1;
-        while (i < lines.length) {
-          const closeCheck = lines[i].trim();
-          if (closeCheck.startsWith(fenceChar.repeat(fenceLen)) && closeCheck.replaceAll(fenceChar, '').trim() === '') {
-            i += 1;
-            break;
-          }
-          codeLines.push(lines[i]);
-          i += 1;
-        }
-        const codeText = codeLines.join('\n');
-        if (lang === 'embed') {
-          emit(renderEmbedCodeCard(codeText), blockStart, i);
-        } else {
-          emit(
-            `<div class="vault-code-block">` +
-              `<div class="vault-code-head">` +
-                `<span class="vault-code-lang">${escapeHtml(lang || 'text')}</span>` +
-                `<button type="button" class="vault-code-copy" data-copy-code="1">Copy</button>` +
-              `</div>` +
-              `<pre><code>${escapeHtml(codeText)}</code></pre>` +
-            `</div>`,
-            blockStart,
-            i,
-          );
+    for (; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (inFence) {
+        if (trimmed.startsWith(fenceChar.repeat(fenceLen)) && trimmed.replaceAll(fenceChar, '').trim() === '') {
+          inFence = false;
         }
         continue;
       }
-
-      // Display LaTeX block $$...$$
-      if (isDisplayMathBlockStart(trimmed)) {
-        if (trimmed.length >= 4 && trimmed.endsWith('$$')) {
-          const expr = trimmed.slice(2, -2);
-          i += 1;
-          emit(`<div class="vault-math-block">${renderKatexSafe(expr, true)}</div>`, blockStart, i);
-          continue;
-        }
-        const mathLines = [];
-        const restFirst = trimmed.slice(2).trim();
-        if (restFirst) mathLines.push(restFirst);
-        i += 1;
-        while (i < lines.length) {
-          const cur = lines[i].trim();
-          if (cur === '$$') {
-            i += 1;
-            break;
-          }
-          if (cur.endsWith('$$')) {
-            mathLines.push(cur.slice(0, -2));
-            i += 1;
-            break;
-          }
-          mathLines.push(lines[i]);
-          i += 1;
-        }
-        emit(`<div class="vault-math-block">${renderKatexSafe(mathLines.join('\n'), true)}</div>`, blockStart, i);
+      const fm = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (fm) {
+        inFence = true;
+        fenceChar = fm[1][0];
+        fenceLen = fm[1].length;
         continue;
       }
-
-      // Heading # .. ######
-      const headMatch = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(trimmed);
-      if (headMatch) {
-        const level = headMatch[1].length;
-        const rawText = headMatch[2];
+      const hm = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(trimmed);
+      if (hm) {
+        const level = hm[1].length;
+        const rawText = hm[2];
         const baseSlug = slugifyHeading(rawText);
         const count = (slugCounts.get(baseSlug) || 0) + 1;
         slugCounts.set(baseSlug, count);
         const finalSlug = count === 1 ? baseSlug : `${baseSlug}-${count}`;
-        if (extractedHeadings) {
-          extractedHeadings.push({ level, text: rawText, slug: finalSlug });
-        }
-        i += 1;
-        emit(`<h${level} id="h-${escapeAttr(finalSlug)}" class="vault-h vault-h${level}">${renderInline(rawText)}</h${level}>`, blockStart, i);
-        continue;
+        headings.push({ level, text: rawText, slug: finalSlug, lineNum: i + 1 });
       }
+    }
+    return headings;
+  }
 
-      // Horizontal rule
-      if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
-        i += 1;
-        emit('<hr class="vault-hr">', blockStart, i);
-        continue;
+  // =========================================================================
+  // CodeMirror 6 True Obsidian Live Preview Extension
+  // =========================================================================
+
+  function selectionTouchesRange(selection, from, to) {
+    for (const r of selection.ranges) {
+      if (r.from <= to && r.to >= from) return true;
+    }
+    return false;
+  }
+
+  function selectionTouchesLine(selection, line) {
+    return selectionTouchesRange(selection, line.from, line.to);
+  }
+
+  function initCmRuntime() {
+    if (cmRuntime) return cmRuntime;
+    const CM = window.CanopyCM6;
+    if (!CM) return null;
+
+    const {
+      EditorState,
+      Compartment,
+      StateField,
+      StateEffect,
+      EditorView,
+      Decoration,
+      WidgetType,
+      keymap,
+      drawSelection,
+      dropCursor,
+      highlightActiveLine,
+      placeholder,
+      defaultKeymap,
+      history,
+      historyKeymap,
+      indentWithTab,
+      syntaxHighlighting,
+      defaultHighlightStyle,
+      bracketMatching,
+      searchKeymap,
+      highlightSelectionMatches,
+    } = CM;
+
+    // -----------------------------------------------------------------------
+    // Widgets
+    // -----------------------------------------------------------------------
+
+    class KatexWidget extends WidgetType {
+      constructor(expr, displayMode, editPos) {
+        super();
+        this.expr = expr;
+        this.displayMode = displayMode;
+        this.editPos = editPos;
       }
-
-      // Blockquote or Obsidian Callout
-      if (trimmed.startsWith('>')) {
-        const quoteLines = [];
-        const quoteStart = i;
-        while (i < lines.length && lines[i].trim().startsWith('>')) {
-          quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
-          i += 1;
-        }
-        const firstLine = quoteLines[0] || '';
-        const calloutMatch = /^\[!([a-zA-Z0-9_-]+)\]([+-])?(?:\s+(.*))?$/.exec(firstLine.trim());
-        if (calloutMatch) {
-          const rawType = calloutMatch[1];
-          const fold = calloutMatch[2] || '';
-          const customTitle = (calloutMatch[3] || '').trim();
-          const titleText = customTitle || (rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase());
-          const cat = calloutCategory(rawType);
-          const bodyHtml = renderBlocks(quoteLines.slice(1), lineOffset + quoteStart + 1, slugCounts, null, false);
-          const iconSvg = calloutIconSvg(cat);
-
-          if (fold === '+' || fold === '-') {
-            const openAttr = fold === '+' ? ' open' : '';
-            emit(
-              `<details class="vault-callout vault-callout-${escapeAttr(cat)}"${openAttr}>` +
-                `<summary class="vault-callout-title">${iconSvg}<span>${renderInline(titleText)}</span>` +
-                  `<svg class="vault-callout-chev" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
-                `</summary>` +
-                `<div class="vault-callout-body">${bodyHtml}</div>` +
-              `</details>`,
-              blockStart,
-              i,
-            );
-          } else {
-            emit(
-              `<div class="vault-callout vault-callout-${escapeAttr(cat)}">` +
-                `<div class="vault-callout-title">${iconSvg}<span>${renderInline(titleText)}</span></div>` +
-                (bodyHtml ? `<div class="vault-callout-body">${bodyHtml}</div>` : '') +
-              `</div>`,
-              blockStart,
-              i,
-            );
-          }
-        } else {
-          const innerHtml = renderBlocks(quoteLines, lineOffset + quoteStart, slugCounts, null, false);
-          emit(`<blockquote class="vault-blockquote">${innerHtml}</blockquote>`, blockStart, i);
-        }
-        continue;
+      eq(other) {
+        return other.expr === this.expr && other.displayMode === this.displayMode && other.editPos === this.editPos;
       }
+      toDOM(view) {
+        const el = document.createElement(this.displayMode ? 'div' : 'span');
+        el.className = this.displayMode ? 'cm-obs-math-block vault-math-block' : 'cm-obs-math-inline vault-math-inline';
+        el.innerHTML = renderKatexSafe(this.expr, this.displayMode);
+        el.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const pos = Math.max(0, Math.min(this.editPos, view.state.doc.length));
+          view.dispatch({ selection: { anchor: pos } });
+          view.focus();
+        });
+        return el;
+      }
+      ignoreEvent() {
+        return true;
+      }
+    }
 
-      // GFM Table
-      if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
-        const headers = splitTableRow(lines[i]);
-        const aligns = parseAlignments(lines[i + 1]);
-        i += 2;
-        const bodyRows = [];
-        while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
-          bodyRows.push(splitTableRow(lines[i]));
-          i += 1;
-        }
+    class TableWidget extends WidgetType {
+      constructor(tableLines, tableFrom) {
+        super();
+        this.tableLines = tableLines;
+        this.key = tableLines.join('\n');
+        this.tableFrom = tableFrom;
+      }
+      eq(other) {
+        return other.key === this.key && other.tableFrom === this.tableFrom;
+      }
+      toDOM(view) {
+        const wrap = document.createElement('div');
+        wrap.className = 'vault-table-wrap cm-obs-table-widget';
+        wrap.setAttribute('tabindex', '0');
+        wrap.setAttribute('role', 'region');
+        wrap.setAttribute('aria-label', 'Table');
+
+        const headers = splitTableRow(this.tableLines[0] || '');
+        const aligns = parseAlignments(this.tableLines[1] || '');
+        const bodyRows = this.tableLines.slice(2).map((l) => splitTableRow(l));
+
         const thHtml = headers
           .map((h, idx) => `<th scope="col" style="text-align:${aligns[idx] || 'left'}">${renderInline(h)}</th>`)
           .join('');
@@ -773,132 +666,1015 @@
             return `<tr>${tds}</tr>`;
           })
           .join('');
-        emit(
-          `<div class="vault-table-wrap" tabindex="0" role="region" aria-label="Table">` +
-            `<table class="vault-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table>` +
-          `</div>`,
-          blockStart,
-          i,
-        );
-        continue;
-      }
 
-      // Lists (nested UL / OL + interactive checkboxes)
-      const listMatch = /^(\s*)(?:([-*+])|(\d+[.)]))\s+(.*)$/.exec(line);
-      if (listMatch) {
-        const listItems = [];
-        while (i < lines.length) {
-          const lm = /^(\s*)(?:([-*+])|(\d+[.)]))\s+(.*)$/.exec(lines[i]);
-          if (!lm) break;
-          const indent = lm[1].replace(/\t/g, '  ').length;
-          const ordered = Boolean(lm[3]);
-          let content = lm[4];
-          let taskState = null;
-          const taskM = /^\[( |x|X)\]\s+(.*)$/.exec(content);
-          if (taskM) {
-            taskState = taskM[1].toLowerCase() === 'x';
-            content = taskM[2];
+        wrap.innerHTML = `<table class="vault-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table>`;
+
+        wrap.addEventListener('click', (e) => {
+          const wlBtn = e.target.closest('.vault-wikilink');
+          if (wlBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            navigateWikilink(
+              wlBtn.dataset.wlTarget || '',
+              wlBtn.dataset.wlHeading || '',
+              wlBtn.dataset.wlRel || '',
+              wlBtn.dataset.wlExists === '1',
+            );
+            return;
           }
-          listItems.push({
-            indent,
-            ordered,
-            taskState,
-            content,
-            sourceLine: lineOffset + i,
-          });
-          i += 1;
-        }
-        emit(renderNestedList(listItems), blockStart, i);
-        continue;
+          if (e.target.closest('a')) return;
+          if (window.getSelection && window.getSelection().toString().length > 0) return;
+          e.preventDefault();
+          const pos = Math.max(0, Math.min(this.tableFrom, view.state.doc.length));
+          view.dispatch({ selection: { anchor: pos } });
+          view.focus();
+        });
+        return wrap;
       }
-
-      // Paragraph (collect consecutive plain lines)
-      const paraLines = [];
-      while (i < lines.length) {
-        const cur = lines[i];
-        const ct = cur.trim();
-        if (!ct) break;
-        if (/^(`{3,}|~{3,})/.test(ct)) break;
-        if (isDisplayMathBlockStart(ct)) break;
-        if (/^#{1,6}\s+/.test(ct)) break;
-        if (/^(?:[-*_]\s*){3,}$/.test(ct)) break;
-        if (ct.startsWith('>')) break;
-        if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(cur)) break;
-        if (ct.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) break;
-        paraLines.push(cur);
-        i += 1;
-      }
-      if (paraLines.length > 0) {
-        emit(`<p>${paraLines.map((pl) => renderInline(pl)).join('<br>')}</p>`, blockStart, i);
-      } else {
-        i += 1;
+      ignoreEvent() {
+        return true;
       }
     }
 
-    return out.join('\n');
-  }
+    class EmbedWidget extends WidgetType {
+      constructor(inner, editPos) {
+        super();
+        this.inner = inner;
+        this.editPos = editPos;
+      }
+      eq(other) {
+        return other.inner === this.inner && other.editPos === this.editPos;
+      }
+      toDOM(view) {
+        const raw = String(this.inner || '').trim();
+        let target = raw;
+        let sizeOrAlt = '';
+        const pipeIdx = raw.indexOf('|');
+        if (pipeIdx !== -1) {
+          target = raw.slice(0, pipeIdx).trim();
+          sizeOrAlt = raw.slice(pipeIdx + 1).trim();
+        }
+        const cleanTarget = target.split('#')[0].trim();
+        const ext = extOf(cleanTarget);
+        const assetUrl = `/api/vault/asset?name=${encodeURIComponent(cleanTarget)}`;
 
-  function renderNestedList(items) {
-    if (!items.length) return '';
-    let html = '';
-    const stack = []; // { tag: 'ul'|'ol', indent: number }
+        const jumpToEdit = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const pos = Math.max(0, Math.min(this.editPos, view.state.doc.length));
+          view.dispatch({ selection: { anchor: pos } });
+          view.focus();
+        };
 
-    const openList = (ordered, indent) => {
-      const tag = ordered ? 'ol' : 'ul';
-      html += `<${tag} class="vault-list">`;
-      stack.push({ tag, indent });
-    };
-
-    const closeList = () => {
-      const top = stack.pop();
-      if (top) html += `</${top.tag}>`;
-    };
-
-    for (let idx = 0; idx < items.length; idx += 1) {
-      const it = items[idx];
-      if (stack.length === 0) {
-        openList(it.ordered, it.indent);
-      } else {
-        const top = stack[stack.length - 1];
-        if (it.indent > top.indent + 1) {
-          openList(it.ordered, it.indent);
-        } else {
-          while (stack.length > 1 && it.indent < stack[stack.length - 1].indent - 1) {
-            html += '</li>';
-            closeList();
-          }
-          if (stack[stack.length - 1].tag !== (it.ordered ? 'ol' : 'ul')) {
-            html += '</li>';
-            closeList();
-            openList(it.ordered, it.indent);
+        if (IMAGE_EXTS.has(ext)) {
+          const fig = document.createElement('div');
+          fig.className = 'cm-obs-embed-figure vault-embed-figure';
+          const img = document.createElement('img');
+          img.src = assetUrl;
+          img.loading = 'lazy';
+          img.className = 'vault-embed-img';
+          const dimMatch = /^(\d+)(?:x(\d+))?$/i.exec(sizeOrAlt);
+          if (dimMatch) {
+            const w = Math.max(24, Math.min(2400, Number(dimMatch[1])));
+            const h = dimMatch[2] ? Math.max(24, Math.min(2400, Number(dimMatch[2]))) : 0;
+            img.style.maxWidth = `${w}px`;
+            img.style.width = '100%';
+            if (h) {
+              img.style.height = `${h}px`;
+              img.style.objectFit = 'contain';
+            }
+            img.alt = cleanTarget;
           } else {
-            html += '</li>';
+            img.alt = sizeOrAlt || cleanTarget;
+          }
+          img.addEventListener('mousedown', jumpToEdit);
+          fig.appendChild(img);
+          return fig;
+        }
+
+        if (PDF_EXTS.has(ext)) {
+          const label = baseNameOf(cleanTarget);
+          const box = document.createElement('div');
+          box.className = 'vault-embed-pdf cm-obs-embed-pdf';
+          box.innerHTML =
+            `<div class="vault-embed-pdf-bar">` +
+              `<span class="vault-embed-pdf-name">${escapeHtml(label)}</span>` +
+              `<div class="cm-obs-embed-pdf-actions">` +
+                `<button type="button" class="quiet-btn vault-btn-xs cm-obs-embed-edit-btn">Edit link</button>` +
+                `<a href="${escapeAttr(assetUrl)}" target="_blank" rel="noopener noreferrer" class="quiet-btn vault-btn-xs">Open PDF</a>` +
+              `</div>` +
+            `</div>` +
+            `<iframe src="${escapeAttr(assetUrl)}" title="${escapeAttr(label)}" class="vault-embed-pdf-frame" loading="lazy"></iframe>`;
+          box.querySelector('.cm-obs-embed-edit-btn')?.addEventListener('mousedown', jumpToEdit);
+          return box;
+        }
+
+        // Embedded note fallback -> clickable wikilink
+        const meta = parseWikilinkMeta(raw);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = meta.exists ? 'vault-wikilink' : 'vault-wikilink is-missing';
+        btn.textContent = meta.displayLabel || raw;
+        btn.addEventListener('mousedown', (e) => e.preventDefault());
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          navigateWikilink(meta.target, meta.heading, meta.relPath, meta.exists);
+        });
+        return btn;
+      }
+      ignoreEvent() {
+        return true;
+      }
+    }
+
+    class WikilinkWidget extends WidgetType {
+      constructor(inner, existsKey) {
+        super();
+        this.inner = inner;
+        this.existsKey = existsKey;
+      }
+      eq(other) {
+        return other.inner === this.inner && other.existsKey === this.existsKey;
+      }
+      toDOM() {
+        const meta = parseWikilinkMeta(this.inner);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = meta.exists ? 'vault-wikilink cm-obs-wikilink' : 'vault-wikilink cm-obs-wikilink is-missing';
+        btn.textContent = meta.displayLabel;
+        btn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+        });
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          navigateWikilink(meta.target, meta.heading, meta.relPath, meta.exists);
+        });
+        return btn;
+      }
+      ignoreEvent() {
+        return true;
+      }
+    }
+
+    class CheckboxWidget extends WidgetType {
+      constructor(checked, bracketFrom, bracketTo) {
+        super();
+        this.checked = checked;
+        this.bracketFrom = bracketFrom;
+        this.bracketTo = bracketTo;
+      }
+      eq(other) {
+        return other.checked === this.checked && other.bracketFrom === this.bracketFrom;
+      }
+      toDOM(view) {
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.className = 'cm-obs-checkbox';
+        input.checked = this.checked;
+        input.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete');
+        input.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        input.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const next = this.checked ? '[ ]' : '[x]';
+          if (this.bracketFrom >= 0 && this.bracketTo <= view.state.doc.length) {
+            view.dispatch({
+              changes: { from: this.bracketFrom, to: this.bracketTo, insert: next },
+            });
+          }
+        });
+        return input;
+      }
+      ignoreEvent() {
+        return true;
+      }
+    }
+
+    class BulletWidget extends WidgetType {
+      eq() {
+        return true;
+      }
+      toDOM() {
+        const span = document.createElement('span');
+        span.className = 'cm-obs-bullet';
+        span.setAttribute('aria-hidden', 'true');
+        span.textContent = '\u2022';
+        return span;
+      }
+    }
+
+    class HrWidget extends WidgetType {
+      constructor(lineFrom) {
+        super();
+        this.lineFrom = lineFrom;
+      }
+      eq(other) {
+        return other.lineFrom === this.lineFrom;
+      }
+      toDOM(view) {
+        const wrap = document.createElement('div');
+        wrap.className = 'cm-obs-hr-wrap';
+        const hr = document.createElement('hr');
+        hr.className = 'cm-obs-hr';
+        wrap.appendChild(hr);
+        wrap.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const pos = Math.max(0, Math.min(this.lineFrom, view.state.doc.length));
+          view.dispatch({ selection: { anchor: pos } });
+          view.focus();
+        });
+        return wrap;
+      }
+      ignoreEvent() {
+        return true;
+      }
+    }
+
+    class CalloutHeaderWidget extends WidgetType {
+      constructor(cat, titleText, lineFrom) {
+        super();
+        this.cat = cat;
+        this.titleText = titleText;
+        this.lineFrom = lineFrom;
+      }
+      eq(other) {
+        return other.cat === this.cat && other.titleText === this.titleText && other.lineFrom === this.lineFrom;
+      }
+      toDOM(view) {
+        const span = document.createElement('span');
+        span.className = `cm-obs-callout-title cm-obs-callout-title-${this.cat}`;
+        span.innerHTML = `${calloutIconSvg(this.cat)}<span>${renderInline(this.titleText)}</span>`;
+        span.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const pos = Math.max(0, Math.min(this.lineFrom, view.state.doc.length));
+          view.dispatch({ selection: { anchor: pos } });
+          view.focus();
+        });
+        return span;
+      }
+      ignoreEvent() {
+        return true;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Reusable static decorations
+    // -----------------------------------------------------------------------
+
+    const decoHidden = Decoration.replace({});
+    const decoBullet = Decoration.replace({ widget: new BulletWidget() });
+    const markSyntax = Decoration.mark({ class: 'cm-obs-syntax-marker' });
+    const markStrong = Decoration.mark({ class: 'cm-obs-strong' });
+    const markEm = Decoration.mark({ class: 'cm-obs-em' });
+    const markStrongEm = Decoration.mark({ class: 'cm-obs-strong cm-obs-em' });
+    const markStrike = Decoration.mark({ class: 'cm-obs-strike' });
+    const markHighlight = Decoration.mark({ class: 'cm-obs-mark' });
+    const markCode = Decoration.mark({ class: 'cm-obs-code' });
+    const markTaskDone = Decoration.mark({ class: 'cm-obs-task-done' });
+    const markTag = Decoration.mark({ class: 'cm-obs-tag' });
+    const markMathInlineSrc = Decoration.mark({ class: 'cm-obs-math-inline-source' });
+    const markWikilinkSrc = Decoration.mark({ class: 'cm-obs-wikilink-source' });
+
+    // -----------------------------------------------------------------------
+    // Inline Parser for a single line segment
+    // -----------------------------------------------------------------------
+
+    function decorateInlineSegment(lineText, lineFrom, segStartRel, sel, addMark, addReplace) {
+      if (segStartRel >= lineText.length) return;
+      const slice = lineText.slice(segStartRel);
+      const base = lineFrom + segStartRel;
+      const claimed = []; // [relStart, relEnd) relative to slice
+
+      const isClaimed = (s, e) => {
+        for (const [cs, ce] of claimed) {
+          if (s < ce && e > cs) return true;
+        }
+        return false;
+      };
+
+      const claim = (s, e) => {
+        claimed.push([s, e]);
+      };
+
+      // 1. Inline code: ``...`` then `...`
+      const codeRe = /(``[^`\n]+``|`[^`\n]+`)/g;
+      let m;
+      while ((m = codeRe.exec(slice)) !== null) {
+        const s = m.index;
+        const e = s + m[0].length;
+        if (isClaimed(s, e)) continue;
+        const d = m[0].startsWith('``') ? 2 : 1;
+        if (e - s <= d * 2) continue;
+        const absS = base + s;
+        const absE = base + e;
+        addMark(absS + d, absE - d, markCode);
+        if (!selectionTouchesRange(sel, absS, absE)) {
+          addReplace(absS, absS + d, decoHidden);
+          addReplace(absE - d, absE, decoHidden);
+        } else {
+          addMark(absS, absS + d, markSyntax);
+          addMark(absE - d, absE, markSyntax);
+        }
+        claim(s, e);
+      }
+
+      // 1b. Mid-line display LaTeX: $$...$$
+      const inlineDisplayMathRe = /\$\$((?:\\.|[^$\n])+?)\$\$/g;
+      while ((m = inlineDisplayMathRe.exec(slice)) !== null) {
+        const s = m.index;
+        const expr = m[1];
+        const e = s + m[0].length;
+        if (!expr.trim() || isClaimed(s, e)) continue;
+        const absS = base + s;
+        const absE = base + e;
+        if (!selectionTouchesRange(sel, absS, absE)) {
+          addReplace(absS, absE, Decoration.replace({ widget: new KatexWidget(expr, true, absS + 2) }));
+        } else {
+          addMark(absS, absE, markMathInlineSrc);
+        }
+        claim(s, e);
+      }
+
+      // 2. Inline LaTeX: $...$ (currency-safe)
+      const inlineMathRe = /(^|[^\\$])\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\d)/g;
+      while ((m = inlineMathRe.exec(slice)) !== null) {
+        const preLen = m[1].length;
+        const s = m.index + preLen;
+        const expr = m[2];
+        const e = s + expr.length + 2;
+        if (!expr.trim() || isClaimed(s, e)) continue;
+        const absS = base + s;
+        const absE = base + e;
+        if (!selectionTouchesRange(sel, absS, absE)) {
+          addReplace(absS, absE, Decoration.replace({ widget: new KatexWidget(expr, false, absS + 1) }));
+        } else {
+          addMark(absS, absE, markMathInlineSrc);
+        }
+        claim(s, e);
+      }
+
+      // 3. Embeds: ![[...]]
+      const embedRe = /!\[\[([^\]]+)\]\]/g;
+      while ((m = embedRe.exec(slice)) !== null) {
+        const s = m.index;
+        const e = s + m[0].length;
+        if (isClaimed(s, e)) continue;
+        const absS = base + s;
+        const absE = base + e;
+        const inner = m[1];
+        if (!selectionTouchesRange(sel, absS, absE)) {
+          const isSoleLine = lineText.trim() === m[0].trim();
+          addReplace(
+            absS,
+            absE,
+            Decoration.replace({
+              widget: new EmbedWidget(inner, absS + 3),
+              block: isSoleLine,
+            }),
+          );
+        } else {
+          addMark(absS, absE, markWikilinkSrc);
+        }
+        claim(s, e);
+      }
+
+      // 4. Wikilinks: [[Target#Heading|Alias]]
+      const wikiRe = /\[\[([^\]]+)\]\]/g;
+      while ((m = wikiRe.exec(slice)) !== null) {
+        const s = m.index;
+        const e = s + m[0].length;
+        if (isClaimed(s, e)) continue;
+        const absS = base + s;
+        const absE = base + e;
+        const inner = m[1];
+        if (!selectionTouchesRange(sel, absS, absE)) {
+          const meta = parseWikilinkMeta(inner);
+          const existsKey = `${meta.exists ? '1' : '0'}:${meta.relPath}`;
+          addReplace(absS, absE, Decoration.replace({ widget: new WikilinkWidget(inner, existsKey) }));
+        } else {
+          addMark(absS, absE, markWikilinkSrc);
+        }
+        claim(s, e);
+      }
+
+      // 5. External links: [label](https://...)
+      const extLinkRe = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)(?:\s+"[^"]*")?\)/g;
+      while ((m = extLinkRe.exec(slice)) !== null) {
+        const s = m.index;
+        const e = s + m[0].length;
+        if (isClaimed(s, e)) continue;
+        const label = m[1];
+        const url = m[2];
+        const absS = base + s;
+        const absE = base + e;
+        const labelStart = absS + 1;
+        const labelEnd = labelStart + label.length;
+        const linkMark = Decoration.mark({
+          class: 'cm-obs-ext-link',
+          attributes: { 'data-ext-url': url, title: url },
+        });
+        addMark(labelStart, labelEnd, linkMark);
+        if (!selectionTouchesRange(sel, absS, absE)) {
+          addReplace(absS, labelStart, decoHidden);
+          addReplace(labelEnd, absE, decoHidden);
+        } else {
+          addMark(absS, labelStart, markSyntax);
+          addMark(labelEnd, absE, markSyntax);
+        }
+        claim(s, e);
+      }
+
+      // 6. Inline formatting spans (bold+italic, bold, italic, strike, highlight)
+      // Only check/claim the delimiter boundaries so spans wrapping inline math/links still format cleanly.
+      const applyDelimSpan = (regex, delimLen, markDeco, claimDelims = false) => {
+        let match;
+        while ((match = regex.exec(slice)) !== null) {
+          const preLen = match[1] ? match[1].length : 0;
+          const full = match[2];
+          const s = match.index + preLen;
+          const e = s + full.length;
+          if (e - s <= delimLen * 2) continue;
+          if (isClaimed(s, s + delimLen) || isClaimed(e - delimLen, e)) continue;
+          const absS = base + s;
+          const absE = base + e;
+          addMark(absS + delimLen, absE - delimLen, markDeco);
+          if (!selectionTouchesRange(sel, absS, absE)) {
+            addReplace(absS, absS + delimLen, decoHidden);
+            addReplace(absE - delimLen, absE, decoHidden);
+          } else {
+            addMark(absS, absS + delimLen, markSyntax);
+            addMark(absE - delimLen, absE, markSyntax);
+          }
+          if (claimDelims) {
+            claim(s, s + delimLen);
+            claim(e - delimLen, e);
           }
         }
-      }
+      };
 
-      if (it.taskState !== null) {
-        const checked = it.taskState ? ' checked' : '';
-        const doneCls = it.taskState ? ' is-done' : '';
-        html += `<li class="vault-task-item${doneCls}"><label class="vault-task-label"><input type="checkbox" class="vault-task-checkbox" data-source-line="${it.sourceLine}"${checked}><span>${renderInline(it.content)}</span></label>`;
-      } else {
-        html += `<li>${renderInline(it.content)}`;
+      // ***bold italic***
+      applyDelimSpan(/(^|[^*])(\*\*\*[^*\n]+?\*\*\*)(?!\*)/g, 3, markStrongEm, true);
+      // **bold**
+      applyDelimSpan(/(^|[^*])(\*\*[^*\n]+?\*\*)(?!\*)/g, 2, markStrong, true);
+      // *italic*
+      applyDelimSpan(/(^|[^*])(\*(?!\s)[^*\n]+?(?<!\s)\*)(?!\*)/g, 1, markEm, true);
+      // ~~strike~~
+      applyDelimSpan(/(^|[^~])(~~[^~\n]+?~~)(?!~)/g, 2, markStrike, true);
+      // ==highlight==
+      applyDelimSpan(/(^|[^=])(==[^=\n]+?==)(?!=)/g, 2, markHighlight, true);
+
+      // 7. Inline #tags
+      const tagRe = /(^|[\s(])(#[A-Za-z][A-Za-z0-9_/-]*)/g;
+      while ((m = tagRe.exec(slice)) !== null) {
+        const s = m.index + m[1].length;
+        const e = s + m[2].length;
+        if (isClaimed(s, e)) continue;
+        addMark(base + s, base + e, markTag);
       }
     }
 
-    while (stack.length > 0) {
-      html += '</li>';
-      closeList();
+    // -----------------------------------------------------------------------
+    // Full-Document Live Preview Decoration Builder (StateField)
+    // -----------------------------------------------------------------------
+
+    function buildLiveDecorations(state) {
+      try {
+        const doc = state.doc;
+        const sel = state.selection;
+        const lineDecos = [];
+        const markDecos = [];
+        const replaceItems = [];
+
+        const addLine = (pos, cls) => {
+          lineDecos.push(Decoration.line({ class: cls }).range(pos));
+        };
+        const addMark = (from, to, deco) => {
+          if (from < to && from >= 0 && to <= doc.length) {
+            markDecos.push(deco.range(from, to));
+          }
+        };
+        const addReplace = (from, to, deco) => {
+          if (from < to && from >= 0 && to <= doc.length) {
+            replaceItems.push({ from, to, deco });
+          }
+        };
+
+        let lineNum = 1;
+        const totalLines = doc.lines;
+
+        // 1. YAML Frontmatter at line 1
+        if (totalLines >= 3 && doc.line(1).text.trim() === '---') {
+          let fmEnd = -1;
+          for (let j = 2; j <= totalLines; j += 1) {
+            const t = doc.line(j).text.trim();
+            if (t === '---' || t === '...') {
+              fmEnd = j;
+              break;
+            }
+          }
+          if (fmEnd > 0) {
+            for (let j = 1; j <= fmEnd; j += 1) {
+              const l = doc.line(j);
+              const cls = j === 1
+                ? 'cm-obs-fm-line cm-obs-fm-start'
+                : (j === fmEnd ? 'cm-obs-fm-line cm-obs-fm-end' : 'cm-obs-fm-line');
+              addLine(l.from, cls);
+            }
+            lineNum = fmEnd + 1;
+          }
+        }
+
+        while (lineNum <= totalLines) {
+          const line = doc.line(lineNum);
+          const text = line.text;
+          const trimmed = text.trim();
+
+          // Blank line
+          if (!trimmed) {
+            lineNum += 1;
+            continue;
+          }
+
+          // 2. Fenced Code Block (``` or ~~~)
+          const fenceMatch = /^(`{3,}|~{3,})\s*([^\s`]*)/.exec(trimmed);
+          if (fenceMatch) {
+            const fenceChar = fenceMatch[1][0];
+            const fenceLen = fenceMatch[1].length;
+            let endNum = lineNum;
+            for (let j = lineNum + 1; j <= totalLines; j += 1) {
+              endNum = j;
+              const ct = doc.line(j).text.trim();
+              if (ct.startsWith(fenceChar.repeat(fenceLen)) && ct.replaceAll(fenceChar, '').trim() === '') {
+                break;
+              }
+            }
+            for (let j = lineNum; j <= endNum; j += 1) {
+              const l = doc.line(j);
+              let cls = 'cm-obs-code-line';
+              if (j === lineNum) cls += ' cm-obs-code-fence cm-obs-code-start';
+              else if (j === endNum && doc.line(j).text.trim().startsWith(fenceChar.repeat(fenceLen))) {
+                cls += ' cm-obs-code-fence cm-obs-code-end';
+              }
+              addLine(l.from, cls);
+            }
+            lineNum = endNum + 1;
+            continue;
+          }
+
+          // 3. Display LaTeX Math ($$...$$ single-line or multi-line)
+          if (trimmed.startsWith('$$')) {
+            // Single-line $$ expr $$
+            if (trimmed.length >= 4 && trimmed.endsWith('$$')) {
+              const expr = trimmed.slice(2, -2);
+              if (!selectionTouchesRange(sel, line.from, line.to)) {
+                addReplace(
+                  line.from,
+                  line.to,
+                  Decoration.replace({ widget: new KatexWidget(expr, true, line.from + 2), block: true }),
+                );
+              } else {
+                addLine(line.from, 'cm-obs-math-source');
+              }
+              lineNum += 1;
+              continue;
+            }
+            // Multi-line $$ ... $$
+            let endNum = -1;
+            const mathParts = [];
+            const firstRest = trimmed.slice(2).trim();
+            if (firstRest) mathParts.push(firstRest);
+            for (let j = lineNum + 1; j <= totalLines; j += 1) {
+              const lt = doc.line(j).text;
+              const ltrim = lt.trim();
+              if (ltrim === '$$') {
+                endNum = j;
+                break;
+              }
+              if (ltrim.endsWith('$$')) {
+                mathParts.push(ltrim.slice(0, -2));
+                endNum = j;
+                break;
+              }
+              mathParts.push(lt);
+            }
+            if (endNum > lineNum) {
+              const blockFrom = line.from;
+              const blockTo = doc.line(endNum).to;
+              if (!selectionTouchesRange(sel, blockFrom, blockTo)) {
+                addReplace(
+                  blockFrom,
+                  blockTo,
+                  Decoration.replace({
+                    widget: new KatexWidget(mathParts.join('\n'), true, blockFrom + 2),
+                    block: true,
+                  }),
+                );
+              } else {
+                for (let j = lineNum; j <= endNum; j += 1) {
+                  addLine(doc.line(j).from, 'cm-obs-math-source');
+                }
+              }
+              lineNum = endNum + 1;
+              continue;
+            }
+          }
+
+          // 4. GFM Table
+          if (trimmed.includes('|') && lineNum < totalLines && isTableSeparatorLine(doc.line(lineNum + 1).text)) {
+            const tableLines = [text, doc.line(lineNum + 1).text];
+            let endNum = lineNum + 1;
+            for (let j = lineNum + 2; j <= totalLines; j += 1) {
+              const lt = doc.line(j).text;
+              if (!lt.trim() || !lt.includes('|')) break;
+              tableLines.push(lt);
+              endNum = j;
+            }
+            const tableFrom = line.from;
+            const tableTo = doc.line(endNum).to;
+            if (!selectionTouchesRange(sel, tableFrom, tableTo)) {
+              addReplace(
+                tableFrom,
+                tableTo,
+                Decoration.replace({
+                  widget: new TableWidget(tableLines, tableFrom),
+                  block: true,
+                }),
+              );
+            } else {
+              for (let j = lineNum; j <= endNum; j += 1) {
+                addLine(doc.line(j).from, 'cm-obs-table-source');
+              }
+            }
+            lineNum = endNum + 1;
+            continue;
+          }
+
+          // 5. Blockquotes & Obsidian Callouts (> [!type] Title)
+          if (trimmed.startsWith('>')) {
+            let endNum = lineNum;
+            while (endNum + 1 <= totalLines && doc.line(endNum + 1).text.trim().startsWith('>')) {
+              endNum += 1;
+            }
+            const firstStripped = text.replace(/^\s*>\s?/, '');
+            const calloutMatch = /^\[!([a-zA-Z0-9_-]+)\]([+-])?(?:\s+(.*))?$/.exec(firstStripped.trim());
+            if (calloutMatch) {
+              const rawType = calloutMatch[1];
+              const customTitle = (calloutMatch[3] || '').trim();
+              const titleText = customTitle || (rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase());
+              const cat = calloutCategory(rawType);
+
+              for (let j = lineNum; j <= endNum; j += 1) {
+                const l = doc.line(j);
+                let cls = `cm-obs-callout cm-obs-callout-${cat}`;
+                if (j === lineNum) cls += ' cm-obs-callout-start';
+                if (j === endNum) cls += ' cm-obs-callout-end';
+                addLine(l.from, cls);
+
+                if (j === lineNum) {
+                  if (!selectionTouchesLine(sel, l)) {
+                    addReplace(
+                      l.from,
+                      l.to,
+                      Decoration.replace({ widget: new CalloutHeaderWidget(cat, titleText, l.from) }),
+                    );
+                  }
+                } else {
+                  const gtM = /^\s*>\s?/.exec(l.text);
+                  const prefixLen = gtM ? gtM[0].length : 0;
+                  if (prefixLen > 0 && !selectionTouchesLine(sel, l)) {
+                    addReplace(l.from, l.from + prefixLen, decoHidden);
+                  }
+                  decorateInlineSegment(l.text, l.from, prefixLen, sel, addMark, addReplace);
+                }
+              }
+            } else {
+              for (let j = lineNum; j <= endNum; j += 1) {
+                const l = doc.line(j);
+                let cls = 'cm-obs-quote';
+                if (j === lineNum) cls += ' cm-obs-quote-start';
+                if (j === endNum) cls += ' cm-obs-quote-end';
+                addLine(l.from, cls);
+                const gtM = /^\s*>\s?/.exec(l.text);
+                const prefixLen = gtM ? gtM[0].length : 0;
+                if (prefixLen > 0 && !selectionTouchesLine(sel, l)) {
+                  addReplace(l.from, l.from + prefixLen, decoHidden);
+                }
+                decorateInlineSegment(l.text, l.from, prefixLen, sel, addMark, addReplace);
+              }
+            }
+            lineNum = endNum + 1;
+            continue;
+          }
+
+          // 6. Headings (# .. ######)
+          const headMatch = /^(#{1,6})(\s+)(.*)$/.exec(text);
+          if (headMatch) {
+            const level = headMatch[1].length;
+            const prefixLen = headMatch[1].length + headMatch[2].length;
+            addLine(line.from, `cm-obs-h cm-obs-h${level}`);
+            if (!selectionTouchesLine(sel, line)) {
+              addReplace(line.from, line.from + prefixLen, decoHidden);
+            } else {
+              addMark(line.from, line.from + headMatch[1].length, markSyntax);
+            }
+            decorateInlineSegment(text, line.from, prefixLen, sel, addMark, addReplace);
+            lineNum += 1;
+            continue;
+          }
+
+          // 7. Horizontal Rule (---, ***, ___)
+          if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+            if (!selectionTouchesLine(sel, line)) {
+              addReplace(
+                line.from,
+                line.to,
+                Decoration.replace({ widget: new HrWidget(line.from), block: true }),
+              );
+            } else {
+              addMark(line.from, line.to, markSyntax);
+            }
+            lineNum += 1;
+            continue;
+          }
+
+          // 8. Checkboxes (- [ ] / - [x])
+          const taskMatch = /^(\s*)([-*+]\s+)(\[([ xX])\])(\s+)(.*)$/.exec(text);
+          if (taskMatch) {
+            const indentLen = taskMatch[1].length;
+            const bulletLen = taskMatch[2].length;
+            const bracketStr = taskMatch[3];
+            const isChecked = taskMatch[4].toLowerCase() === 'x';
+            const spaceAfterLen = taskMatch[5].length;
+
+            const markerFrom = line.from + indentLen;
+            const bracketFrom = markerFrom + bulletLen;
+            const bracketTo = bracketFrom + bracketStr.length;
+            const contentRel = indentLen + bulletLen + bracketStr.length + spaceAfterLen;
+
+            if (isChecked && line.from + contentRel < line.to) {
+              addMark(line.from + contentRel, line.to, markTaskDone);
+            }
+            if (!selectionTouchesLine(sel, line)) {
+              addReplace(
+                markerFrom,
+                bracketTo,
+                Decoration.replace({ widget: new CheckboxWidget(isChecked, bracketFrom, bracketTo) }),
+              );
+            }
+            decorateInlineSegment(text, line.from, contentRel, sel, addMark, addReplace);
+            lineNum += 1;
+            continue;
+          }
+
+          // 9. Plain Bullets (- , * )
+          const bulletMatch = /^(\s*)([-*+])(\s+)(.*)$/.exec(text);
+          if (bulletMatch) {
+            const markerFrom = line.from + bulletMatch[1].length;
+            const markerTo = markerFrom + 1;
+            const contentRel = bulletMatch[1].length + 1 + bulletMatch[3].length;
+            if (!selectionTouchesLine(sel, line)) {
+              addReplace(markerFrom, markerTo, decoBullet);
+            }
+            decorateInlineSegment(text, line.from, contentRel, sel, addMark, addReplace);
+            lineNum += 1;
+            continue;
+          }
+
+          // 10. Plain Paragraph / Ordered list line
+          decorateInlineSegment(text, line.from, 0, sel, addMark, addReplace);
+          lineNum += 1;
+        }
+
+        // Safely sort & deduplicate overlapping replace decorations
+        replaceItems.sort((a, b) => a.from - b.from || b.to - a.to);
+        const safeReplaceDecos = [];
+        let lastReplaceEnd = -1;
+        for (const item of replaceItems) {
+          if (item.from < lastReplaceEnd) continue;
+          if (item.from >= item.to || item.from < 0 || item.to > doc.length) continue;
+          safeReplaceDecos.push(item.deco.range(item.from, item.to));
+          lastReplaceEnd = item.to;
+        }
+
+        return Decoration.set([...lineDecos, ...markDecos, ...safeReplaceDecos], true);
+      } catch (err) {
+        console.error('Canopy CM6 Live Preview error:', err);
+        return Decoration.none;
+      }
     }
-    return html;
+
+    // -----------------------------------------------------------------------
+    // StateFields & Compartments
+    // -----------------------------------------------------------------------
+
+    const refreshLivePreviewEffect = StateEffect.define();
+    const headingFlashEffect = StateEffect.define();
+
+    const livePreviewField = StateField.define({
+      create(state) {
+        return buildLiveDecorations(state);
+      },
+      update(deco, tr) {
+        if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refreshLivePreviewEffect))) {
+          return buildLiveDecorations(tr.state);
+        }
+        return deco;
+      },
+      provide: (f) => EditorView.decorations.from(f),
+    });
+
+    const headingFlashField = StateField.define({
+      create() {
+        return Decoration.none;
+      },
+      update(deco, tr) {
+        let next = deco.map(tr.changes);
+        for (const e of tr.effects) {
+          if (e.is(headingFlashEffect)) {
+            if (typeof e.value === 'number' && e.value >= 0 && e.value <= tr.state.doc.length) {
+              const line = tr.state.doc.lineAt(e.value);
+              next = Decoration.set([Decoration.line({ class: 'cm-obs-heading-flash' }).range(line.from)]);
+            } else {
+              next = Decoration.none;
+            }
+          }
+        }
+        return next;
+      },
+      provide: (f) => EditorView.decorations.from(f),
+    });
+
+    const livePreviewCompartment = new Compartment();
+
+    function getModeExtensions(mode) {
+      if (mode === 'source') {
+        return [EditorView.editorAttributes.of({ class: 'cm-obs-source' })];
+      }
+      return [
+        livePreviewField,
+        EditorView.editorAttributes.of({ class: 'cm-obs-live' }),
+      ];
+    }
+
+    function wrapCmSelection(view, before, after) {
+      const sel = view.state.selection.main;
+      const selected = view.state.sliceDoc(sel.from, sel.to);
+      const insert = `${before}${selected}${after}`;
+      const newFrom = sel.from + before.length;
+      const newTo = newFrom + selected.length;
+      view.dispatch({
+        changes: { from: sel.from, to: sel.to, insert },
+        selection: { anchor: newFrom, head: newTo },
+      });
+      return true;
+    }
+
+    const customKeymap = keymap.of([
+      {
+        key: 'Mod-s',
+        run: () => {
+          saveCurrentNote({ silent: false });
+          return true;
+        },
+      },
+      {
+        key: 'Mod-b',
+        run: (view) => wrapCmSelection(view, '**', '**'),
+      },
+      {
+        key: 'Mod-i',
+        run: (view) => wrapCmSelection(view, '*', '*'),
+      },
+      {
+        key: 'ArrowDown',
+        run: () => {
+          if (!vState.wlMenuOpen) return false;
+          vState.wlSelectedIdx = (vState.wlSelectedIdx + 1) % vState.wlItems.length;
+          renderWikilinkMenu();
+          return true;
+        },
+      },
+      {
+        key: 'ArrowUp',
+        run: () => {
+          if (!vState.wlMenuOpen) return false;
+          vState.wlSelectedIdx = (vState.wlSelectedIdx - 1 + vState.wlItems.length) % vState.wlItems.length;
+          renderWikilinkMenu();
+          return true;
+        },
+      },
+      {
+        key: 'Enter',
+        run: () => {
+          if (!vState.wlMenuOpen) return false;
+          insertWikilinkSuggestion(vState.wlSelectedIdx);
+          return true;
+        },
+      },
+      {
+        key: 'Tab',
+        run: () => {
+          if (!vState.wlMenuOpen) return false;
+          insertWikilinkSuggestion(vState.wlSelectedIdx);
+          return true;
+        },
+      },
+      {
+        key: 'Escape',
+        run: () => {
+          if (!vState.wlMenuOpen) return false;
+          hideWikilinkMenu();
+          return true;
+        },
+      },
+    ]);
+
+    const domHandlers = EditorView.domEventHandlers({
+      click(e) {
+        const extEl = e.target.closest('.cm-obs-ext-link');
+        if (extEl && effectiveMode() === 'live') {
+          const url = extEl.getAttribute('data-ext-url') || '';
+          if (/^https?:\/\//i.test(url) && !(window.getSelection && window.getSelection().toString().length > 0)) {
+            e.preventDefault();
+            window.open(url, '_blank', 'noopener,noreferrer');
+            return true;
+          }
+        }
+        return false;
+      },
+      blur() {
+        setTimeout(hideWikilinkMenu, 140);
+        return false;
+      },
+    });
+
+    const updateListener = EditorView.updateListener.of((update) => {
+      if (update.docChanged) {
+        vState.content = update.state.doc.toString();
+        scheduleAutosave();
+        scheduleOutlineRefresh();
+      }
+      if (update.docChanged || update.selectionSet) {
+        updateWikilinkAutocomplete(update.view);
+      }
+    });
+
+    function createEditorState(docText, mode) {
+      return EditorState.create({
+        doc: docText,
+        extensions: [
+          history(),
+          drawSelection(),
+          dropCursor(),
+          highlightActiveLine(),
+          bracketMatching(),
+          highlightSelectionMatches(),
+          syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+          EditorView.lineWrapping,
+          placeholder('Write Markdown... Type [[ to link a note.'),
+          customKeymap,
+          keymap.of([indentWithTab, ...searchKeymap, ...defaultKeymap, ...historyKeymap]),
+          headingFlashField,
+          livePreviewCompartment.of(getModeExtensions(mode)),
+          domHandlers,
+          updateListener,
+        ],
+      });
+    }
+
+    cmRuntime = {
+      EditorView,
+      livePreviewCompartment,
+      refreshLivePreviewEffect,
+      headingFlashEffect,
+      getModeExtensions,
+      createEditorState,
+    };
+    return cmRuntime;
   }
 
-  function renderMarkdownDocument(mdText) {
-    const lines = String(mdText || '').replace(/\r\n/g, '\n').split('\n');
-    const slugCounts = new Map();
-    const extractedHeadings = [];
-    const html = renderBlocks(lines, 0, slugCounts, extractedHeadings, true);
-    return { html, extractedHeadings };
+  function ensureCmView(initialDoc = '') {
+    const host = $('vault-cm-host');
+    if (!host) return null;
+    const rt = initCmRuntime();
+    if (!rt) return null;
+    if (!cmView) {
+      cmView = new rt.EditorView({
+        state: rt.createEditorState(initialDoc, effectiveMode()),
+        parent: host,
+      });
+    }
+    return cmView;
+  }
+
+  function triggerLivePreviewRefresh() {
+    if (!cmView || !cmRuntime || effectiveMode() !== 'live') return;
+    cmView.dispatch({ effects: cmRuntime.refreshLivePreviewEffect.of(null) });
   }
 
   // =========================================================================
@@ -1111,6 +1887,7 @@
       }
 
       renderTree();
+      triggerLivePreviewRefresh();
     } catch (err) {
       if (!silent) showVaultToast(`Could not load vault tree: ${err.message}`, true);
     }
@@ -1121,20 +1898,21 @@
       clearTimeout(vState.saveTimer);
       vState.saveTimer = null;
     }
-    if (vState.previewTimer) {
-      clearTimeout(vState.previewTimer);
-      vState.previewTimer = null;
+    if (vState.outlineTimer) {
+      clearTimeout(vState.outlineTimer);
+      vState.outlineTimer = null;
     }
+    hideWikilinkMenu();
     vState.activePath = '';
     vState.activeKind = '';
     vState.currentNote = null;
     vState.content = '';
+    vState.extractedHeadings = [];
     vState.dirty = false;
     saveLastNote('');
-    const editor = $('vault-editor');
-    if (editor) editor.value = '';
-    const reader = $('vault-reader');
-    if (reader) reader.innerHTML = '';
+    if (cmView && cmRuntime) {
+      cmView.setState(cmRuntime.createEditorState('', effectiveMode()));
+    }
     updateSaveStatus('');
     renderWorkspaceVisibility();
     renderBreadcrumb();
@@ -1150,9 +1928,9 @@
       if (!saved) return;
     }
 
-    if (!isExternalReload && vState.previewTimer) {
-      clearTimeout(vState.previewTimer);
-      vState.previewTimer = null;
+    if (!isExternalReload && vState.outlineTimer) {
+      clearTimeout(vState.outlineTimer);
+      vState.outlineTimer = null;
     }
 
     const reqSeq = ++vState.openSeq;
@@ -1161,10 +1939,9 @@
       const data = await vaultApi(`/api/vault/note?path=${encodeURIComponent(cleanPath)}`);
       if (reqSeq !== vState.openSeq) return;
 
-      const editor = $('vault-editor');
       if (isExternalReload) {
         if (vState.activePath !== cleanPath || vState.activeKind !== 'note') return;
-        if (vState.dirty || vState.saving || (editor && document.activeElement === editor)) return;
+        if (vState.dirty || vState.saving || (cmView && cmView.hasFocus)) return;
       }
 
       if (!data.exists) {
@@ -1178,43 +1955,44 @@
         return;
       }
 
-      const incomingContent = data.content || '';
+      const incomingContent = String(data.content || '').replace(/\r\n/g, '\n');
       if (isExternalReload && incomingContent === vState.content) {
         vState.currentNote = data;
-        renderInspectorOnly(vState.extractedHeadings || []);
+        refreshOutlineAndInspector();
         return;
       }
 
-      const rp = $('vault-reading-pane');
-      const prevScrollTop = preserveScroll && rp ? rp.scrollTop : 0;
-
-      if (vState.previewTimer) {
-        clearTimeout(vState.previewTimer);
-        vState.previewTimer = null;
-      }
+      const prevScrollTop = preserveScroll && cmView ? cmView.scrollDOM.scrollTop : 0;
 
       vState.activePath = data.path || cleanPath;
       vState.activeKind = 'note';
       vState.currentNote = data;
       vState.content = incomingContent;
       vState.dirty = false;
+      hideWikilinkMenu();
       saveLastNote(vState.activePath);
       expandAncestors(vState.activePath);
-
-      if (editor) editor.value = vState.content;
 
       updateSaveStatus('Saved');
       renderWorkspaceVisibility();
       renderBreadcrumb();
-      renderReaderAndInspector();
+
+      const view = ensureCmView(vState.content);
+      if (view && cmRuntime) {
+        view.setState(cmRuntime.createEditorState(vState.content, effectiveMode()));
+      }
+
+      refreshOutlineAndInspector();
       renderTree();
 
       if (headingAnchor) {
         requestAnimationFrame(() => scrollToHeading(headingAnchor));
-      } else if (preserveScroll && rp) {
-        rp.scrollTop = prevScrollTop;
-      } else if (rp) {
-        rp.scrollTop = 0;
+      } else if (preserveScroll && cmView) {
+        requestAnimationFrame(() => {
+          if (cmView) cmView.scrollDOM.scrollTop = prevScrollTop;
+        });
+      } else if (cmView) {
+        cmView.scrollDOM.scrollTop = 0;
       }
     } catch (err) {
       if (reqSeq !== vState.openSeq) return;
@@ -1229,10 +2007,11 @@
       const saved = await saveCurrentNote({ silent: true });
       if (!saved) return;
     }
-    if (vState.previewTimer) {
-      clearTimeout(vState.previewTimer);
-      vState.previewTimer = null;
+    if (vState.outlineTimer) {
+      clearTimeout(vState.outlineTimer);
+      vState.outlineTimer = null;
     }
+    hideWikilinkMenu();
     vState.openSeq += 1;
     vState.activePath = node.path;
     vState.activeKind = 'asset';
@@ -1284,7 +2063,7 @@
       vState.saveTimer = null;
     }
     const pathToSave = vState.activePath;
-    const contentToSave = $('vault-editor')?.value ?? vState.content;
+    const contentToSave = getEditorContent();
     vState.content = contentToSave;
     vState.saving = true;
     updateSaveStatus('Saving...');
@@ -1296,14 +2075,14 @@
       });
       if (vState.activePath === pathToSave) {
         vState.currentNote = updated;
-        // Only clear dirty if user hasn't typed more while saving
-        if (($('vault-editor')?.value ?? '') === contentToSave) {
+        if (getEditorContent() === contentToSave) {
           vState.dirty = false;
           updateSaveStatus('Saved');
         } else {
           updateSaveStatus('Unsaved');
         }
         renderInspectorOnly(vState.extractedHeadings || []);
+        triggerLivePreviewRefresh();
       }
       if (!silent) showVaultToast('Note saved.');
       return true;
@@ -1327,6 +2106,15 @@
     }, 900);
   }
 
+  function scheduleOutlineRefresh() {
+    if (vState.outlineTimer) clearTimeout(vState.outlineTimer);
+    vState.outlineTimer = setTimeout(() => {
+      if (vState.activeKind === 'note') {
+        refreshOutlineAndInspector();
+      }
+    }, 200);
+  }
+
   function updateSaveStatus(text) {
     const el = $('vault-save-status');
     if (!el) return;
@@ -1335,7 +2123,7 @@
   }
 
   // =========================================================================
-  // Workspace Rendering (Mode, Breadcrumb, Reader, Inspector)
+  // Workspace Rendering (Mode, Breadcrumb, Inspector, Outline)
   // =========================================================================
 
   function effectiveMode() {
@@ -1353,11 +2141,11 @@
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
 
-    if (eff === 'live') {
-      vState.liveEdit = null;
-      renderReaderAndInspector();
-    } else {
-      vState.liveEdit = null;
+    // Reconfigure CM6 Live Preview compartment in place — preserves cursor, scroll & undo history
+    if (cmView && cmRuntime) {
+      cmView.dispatch({
+        effects: cmRuntime.livePreviewCompartment.reconfigure(cmRuntime.getModeExtensions(eff)),
+      });
     }
   }
 
@@ -1405,17 +2193,11 @@
       .join('<span class="vault-crumb-sep" aria-hidden="true">/</span>');
   }
 
-  function renderReaderAndInspector() {
-    const reader = $('vault-reader');
-    if (!reader || vState.activeKind !== 'note') return;
-
-    const text = $('vault-editor')?.value ?? vState.content;
-    const { html, extractedHeadings } = renderMarkdownDocument(text);
-    vState.extractedHeadings = extractedHeadings;
-
-    reader.innerHTML = (html || '<p class="vault-reader-empty">Empty note. Click anywhere here to start writing.</p>') +
-      '<div class="vault-live-append" data-live-append="1" title="Click to add text"></div>';
-    renderInspectorOnly(extractedHeadings);
+  function refreshOutlineAndInspector() {
+    if (vState.activeKind !== 'note') return;
+    const headings = extractHeadingsFromText(getEditorContent());
+    vState.extractedHeadings = headings;
+    renderInspectorOnly(headings);
   }
 
   function renderInspectorOnly(extractedHeadings) {
@@ -1437,8 +2219,7 @@
           btn.style.setProperty('--h-level', String(Math.max(1, Math.min(6, h.level || 1))));
           btn.textContent = h.text || '';
           btn.addEventListener('click', () => {
-            if (effectiveMode() === 'source') setMode('live');
-            requestAnimationFrame(() => scrollToHeading(h.slug || h.text));
+            scrollToHeading(h.slug || h.text);
           });
           outlineEl.appendChild(btn);
         }
@@ -1501,323 +2282,38 @@
   }
 
   function scrollToHeading(headingOrSlug) {
-    const reader = $('vault-reader');
-    if (!reader || !headingOrSlug) return;
-    const slug = slugifyHeading(headingOrSlug);
-    let targetEl = document.getElementById(`h-${slug}`);
-    if (!targetEl) {
-      const lower = String(headingOrSlug).trim().toLowerCase();
-      for (const h of reader.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
-        if (h.textContent.trim().toLowerCase() === lower || h.id === `h-${lower}`) {
-          targetEl = h;
-          break;
-        }
-      }
+    if (!cmView || !cmRuntime || !headingOrSlug) return;
+    const headings = extractHeadingsFromText(getEditorContent());
+    const targetSlug = slugifyHeading(headingOrSlug);
+    const targetLower = String(headingOrSlug).trim().toLowerCase();
+
+    let match = headings.find((h) => h.slug === targetSlug);
+    if (!match) {
+      match = headings.find((h) => h.text.trim().toLowerCase() === targetLower);
     }
-    if (targetEl) {
-      targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      targetEl.classList.add('is-heading-flash');
-      setTimeout(() => targetEl.classList.remove('is-heading-flash'), 1100);
-    }
-  }
+    if (!match) return;
 
-  // =========================================================================
-  // Interactive Checkboxes & Reader Click Delegation
-  // =========================================================================
+    const lineNum = Math.max(1, Math.min(match.lineNum, cmView.state.doc.lines));
+    const line = cmView.state.doc.line(lineNum);
 
-  function toggleTaskLine(lineIdx, checked) {
-    const editor = $('vault-editor');
-    if (!editor || vState.activeKind !== 'note') return;
-    const lines = editor.value.replace(/\r\n/g, '\n').split('\n');
-    if (lineIdx < 0 || lineIdx >= lines.length) return;
-    const orig = lines[lineIdx];
-    const next = checked
-      ? orig.replace(/^((?:\s*>\s*)*\s*(?:[-*+]|\d+[.)])\s+)\[ \]/, '$1[x]')
-      : orig.replace(/^((?:\s*>\s*)*\s*(?:[-*+]|\d+[.)])\s+)\[[xX]\]/, '$1[ ]');
-    if (next === orig) return;
-    lines[lineIdx] = next;
-    editor.value = lines.join('\n');
-    vState.content = editor.value;
-    renderReaderAndInspector();
-    scheduleAutosave();
-  }
-
-  function handleReaderClick(e) {
-    // 1. Copy code button
-    const copyBtn = e.target.closest('[data-copy-code]');
-    if (copyBtn) {
-      const codeEl = copyBtn.closest('.vault-code-block')?.querySelector('pre code');
-      if (codeEl && navigator.clipboard) {
-        navigator.clipboard.writeText(codeEl.textContent || '').then(() => {
-          copyBtn.textContent = 'Copied';
-          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1400);
-        }).catch(() => {});
-      }
-      return;
-    }
-
-    // 2. Wikilink click
-    const wlBtn = e.target.closest('.vault-wikilink');
-    if (wlBtn) {
-      const target = wlBtn.dataset.wlTarget || '';
-      const heading = wlBtn.dataset.wlHeading || '';
-      const rel = wlBtn.dataset.wlRel || '';
-      const exists = wlBtn.dataset.wlExists === '1';
-
-      // Same-note heading link
-      if (!target && heading) {
-        scrollToHeading(heading);
-        return;
-      }
-      if (exists && rel) {
-        openNote(rel, heading);
-        return;
-      }
-      const fallbackRel = resolveWikilinkInTree(target);
-      if (fallbackRel) {
-        openNote(fallbackRel, heading);
-        return;
-      }
-      // Offer to create missing note
-      if (target) {
-        const defaultName = target.toLowerCase().endsWith('.md') ? target : `${target}.md`;
-        openCreateDialog('file', defaultName);
-      }
-      return;
-    }
-
-    // 3. Do not hijack interactive elements or active text selections
-    if (e.target.closest('a, input, button, summary, textarea, .vault-live-textarea')) return;
-    if (window.getSelection && window.getSelection().toString().length > 0) return;
-
-    // 4. Live Preview: click any rendered block (or empty bottom space) to edit inline
-    if (effectiveMode() !== 'live' || vState.activeKind !== 'note' || !vState.activePath) return;
-
-    const blockEl = e.target.closest('.vault-live-block');
-    if (blockEl) {
-      openLiveBlockEditor(blockEl, false);
-      return;
-    }
-    if (e.target.closest('.vault-live-append, .vault-reader-empty')) {
-      openLiveAppendEditor();
-    }
-  }
-
-  function autoSizeTextarea(ta) {
-    ta.style.height = 'auto';
-    ta.style.height = `${Math.max(28, ta.scrollHeight)}px`;
-  }
-
-  function commitLiveBlockEditor(rerender = true) {
-    const cur = vState.liveEdit;
-    if (!cur) return;
-    vState.liveEdit = null;
-    if (rerender && effectiveMode() === 'live' && vState.activeKind === 'note') {
-      const rp = $('vault-reading-pane');
-      const prevScroll = rp ? rp.scrollTop : 0;
-      renderReaderAndInspector();
-      if (rp) rp.scrollTop = prevScroll;
-    }
-  }
-
-  function spliceEditorLines(start, end, replacementText, isAppend) {
-    const editor = $('vault-editor');
-    if (!editor) return { start, end };
-    const raw = editor.value.replace(/\r\n/g, '\n');
-    const newLines = replacementText.replace(/\r\n/g, '\n').split('\n');
-    if (isAppend) {
-      const trimmedExisting = raw.replace(/\n+$/, '');
-      const joined = trimmedExisting ? `${trimmedExisting}\n\n${newLines.join('\n')}` : newLines.join('\n');
-      editor.value = joined;
-      vState.content = joined;
-      const all = joined.split('\n');
-      return { start: Math.max(0, all.length - newLines.length), end: all.length };
-    }
-    const lines = raw.split('\n');
-    const safeStart = Math.max(0, Math.min(start, lines.length));
-    const safeEnd = Math.max(safeStart, Math.min(end, lines.length));
-    lines.splice(safeStart, safeEnd - safeStart, ...newLines);
-    const joined = lines.join('\n');
-    editor.value = joined;
-    vState.content = joined;
-    return { start: safeStart, end: safeStart + newLines.length };
-  }
-
-  function attachLiveTextareaEvents(ta, liveCtx) {
-    autoSizeTextarea(ta);
-    ta.addEventListener('input', () => {
-      autoSizeTextarea(ta);
-      const updated = spliceEditorLines(liveCtx.start, liveCtx.end, ta.value, liveCtx.isAppend);
-      liveCtx.start = updated.start;
-      liveCtx.end = updated.end;
-      liveCtx.isAppend = false;
-      vState.dirty = true;
-      updateSaveStatus('Unsaved');
-      scheduleAutosave();
+    cmView.dispatch({
+      effects: [
+        cmRuntime.EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 28 }),
+        cmRuntime.headingFlashEffect.of(line.from),
+      ],
     });
 
-    ta.addEventListener('keydown', (e) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const plainMod = mod && !e.altKey && !e.shiftKey;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        commitLiveBlockEditor(true);
-        return;
+    if (vState.flashTimer) clearTimeout(vState.flashTimer);
+    vState.flashTimer = setTimeout(() => {
+      if (cmView && cmRuntime) {
+        cmView.dispatch({ effects: cmRuntime.headingFlashEffect.of(-1) });
       }
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const s = ta.selectionStart;
-        const en = ta.selectionEnd;
-        ta.value = `${ta.value.slice(0, s)}  ${ta.value.slice(en)}`;
-        ta.selectionStart = ta.selectionEnd = s + 2;
-        ta.dispatchEvent(new Event('input'));
-        return;
-      }
-      if (plainMod && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        saveCurrentNote({ silent: false });
-        return;
-      }
-      if (plainMod && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        wrapEditorSelection(ta, '**', '**');
-        return;
-      }
-      if (plainMod && e.key.toLowerCase() === 'i') {
-        e.preventDefault();
-        wrapEditorSelection(ta, '*', '*');
-        return;
-      }
-      if (e.key === 'ArrowUp' && !e.shiftKey && !mod && !e.altKey) {
-        const beforeCaret = ta.value.slice(0, ta.selectionStart);
-        if (!beforeCaret.includes('\n')) {
-          const allBlocks = Array.from(document.querySelectorAll('#vault-reader .vault-live-block'));
-          const idx = allBlocks.indexOf(liveCtx.blockEl);
-          if (idx > 0) {
-            e.preventDefault();
-            const prevStart = Number(allBlocks[idx - 1].dataset.lineStart);
-            commitLiveBlockEditor(true);
-            const target = document.querySelector(`#vault-reader .vault-live-block[data-line-start="${prevStart}"]`);
-            if (target) openLiveBlockEditor(target, true);
-          }
-        }
-        return;
-      }
-      if (e.key === 'ArrowDown' && !e.shiftKey && !mod && !e.altKey) {
-        const afterCaret = ta.value.slice(ta.selectionEnd);
-        if (!afterCaret.includes('\n')) {
-          const allBlocks = Array.from(document.querySelectorAll('#vault-reader .vault-live-block'));
-          const idx = allBlocks.indexOf(liveCtx.blockEl);
-          if (idx >= 0 && idx + 1 < allBlocks.length) {
-            e.preventDefault();
-            const nextStart = Number(allBlocks[idx + 1].dataset.lineStart);
-            commitLiveBlockEditor(true);
-            const target = document.querySelector(`#vault-reader .vault-live-block[data-line-start="${nextStart}"]`);
-            if (target) openLiveBlockEditor(target, false);
-          }
-        }
-      }
-    });
-
-    ta.addEventListener('blur', () => {
-      setTimeout(() => {
-        if (vState.liveEdit === liveCtx && document.activeElement !== ta) {
-          commitLiveBlockEditor(true);
-        }
-      }, 120);
-    });
-  }
-
-  function openLiveBlockEditor(blockEl, caretAtEnd = false) {
-    if (!blockEl) return;
-    if (vState.liveEdit && vState.liveEdit.blockEl === blockEl) return;
-    if (vState.liveEdit) {
-      const targetStart = Number(blockEl.dataset.lineStart);
-      commitLiveBlockEditor(true);
-      blockEl = document.querySelector(`#vault-reader .vault-live-block[data-line-start="${targetStart}"]`);
-      if (!blockEl) return;
-    }
-
-    const editor = $('vault-editor');
-    if (!editor) return;
-    const start = Number(blockEl.dataset.lineStart);
-    const end = Number(blockEl.dataset.lineEnd);
-    if (!Number.isInteger(start) || !Number.isInteger(end)) return;
-
-    const lines = editor.value.replace(/\r\n/g, '\n').split('\n');
-    const blockText = lines.slice(start, end).join('\n');
-
-    blockEl.classList.add('is-editing');
-    blockEl.innerHTML = '';
-    const ta = document.createElement('textarea');
-    ta.className = 'vault-live-textarea';
-    ta.setAttribute('aria-label', 'Edit Markdown block');
-    ta.spellcheck = true;
-    ta.value = blockText;
-    blockEl.appendChild(ta);
-
-    const liveCtx = { start, end, isAppend: false, blockEl, textarea: ta };
-    vState.liveEdit = liveCtx;
-    attachLiveTextareaEvents(ta, liveCtx);
-    ta.focus();
-    const pos = caretAtEnd ? ta.value.length : ta.value.length;
-    ta.selectionStart = ta.selectionEnd = caretAtEnd ? pos : 0;
-    autoSizeTextarea(ta);
-  }
-
-  function openLiveAppendEditor() {
-    if (vState.liveEdit) commitLiveBlockEditor(true);
-    const reader = $('vault-reader');
-    const appendEl = reader?.querySelector('.vault-live-append');
-    if (!reader || !appendEl) return;
-    const emptyEl = reader.querySelector('.vault-reader-empty');
-    if (emptyEl) emptyEl.remove();
-
-    const blockEl = document.createElement('div');
-    blockEl.className = 'vault-live-block is-editing';
-    const ta = document.createElement('textarea');
-    ta.className = 'vault-live-textarea';
-    ta.setAttribute('aria-label', 'Add Markdown block');
-    ta.placeholder = 'Write Markdown...';
-    ta.spellcheck = true;
-    ta.value = '';
-    blockEl.appendChild(ta);
-    reader.insertBefore(blockEl, appendEl);
-
-    const liveCtx = { start: 0, end: 0, isAppend: true, blockEl, textarea: ta };
-    vState.liveEdit = liveCtx;
-    attachLiveTextareaEvents(ta, liveCtx);
-    ta.focus();
-    autoSizeTextarea(ta);
-  }
-
-  function handleReaderChange(e) {
-    const cb = e.target.closest('.vault-task-checkbox');
-    if (!cb) return;
-    const lineIdx = Number(cb.dataset.sourceLine);
-    if (Number.isInteger(lineIdx)) {
-      toggleTaskLine(lineIdx, cb.checked);
-    }
+    }, 1100);
   }
 
   // =========================================================================
-  // Editor Shortcuts & [[ Wikilink Autocomplete
+  // [[ Wikilink Autocomplete (CodeMirror 6)
   // =========================================================================
-
-  function wrapEditorSelection(editor, before, after) {
-    const start = editor.selectionStart;
-    const end = editor.selectionEnd;
-    const val = editor.value;
-    const selected = val.slice(start, end);
-    const replacement = `${before}${selected}${after}`;
-    editor.setRangeText(replacement, start, end, 'select');
-    if (!selected) {
-      editor.setSelectionRange(start + before.length, start + before.length);
-    } else {
-      editor.setSelectionRange(start + before.length, end + before.length);
-    }
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-  }
 
   function hideWikilinkMenu() {
     vState.wlMenuOpen = false;
@@ -1828,22 +2324,42 @@
     if (menu) menu.hidden = true;
   }
 
-  function updateWikilinkAutocomplete(editor) {
-    const pos = editor.selectionStart;
-    if (pos !== editor.selectionEnd) {
+  function positionWikilinkMenu(view, pos) {
+    const menu = $('vault-wikilink-menu');
+    const container = $('vault-note-container');
+    if (!menu || !container) return;
+    const coords = view.coordsAtPos(pos);
+    if (!coords) return;
+    const hostRect = container.getBoundingClientRect();
+    const maxTop = Math.max(8, hostRect.height - 230);
+    const maxLeft = Math.max(12, hostRect.width - 348);
+    const top = Math.min(maxTop, Math.max(8, coords.bottom - hostRect.top + 4));
+    const left = Math.min(maxLeft, Math.max(12, coords.left - hostRect.left));
+    menu.style.top = `${top}px`;
+    menu.style.left = `${left}px`;
+  }
+
+  function updateWikilinkAutocomplete(view) {
+    if (!view || !view.hasFocus) {
       hideWikilinkMenu();
       return;
     }
-    const textBefore = editor.value.slice(0, pos);
-    const lineStart = textBefore.lastIndexOf('\n') + 1;
-    const linePrefix = textBefore.slice(lineStart);
+    const sel = view.state.selection.main;
+    if (!sel.empty) {
+      hideWikilinkMenu();
+      return;
+    }
+    const pos = sel.head;
+    const line = view.state.doc.lineAt(pos);
+    const linePrefix = line.text.slice(0, pos - line.from);
     const match = /\[\[([^\]\n]*)$/.exec(linePrefix);
     if (!match) {
       hideWikilinkMenu();
       return;
     }
+
     const query = match[1].trim().toLowerCase();
-    vState.wlStartIdx = lineStart + match.index;
+    vState.wlStartIdx = line.from + match.index;
 
     const scored = [];
     for (const f of vState.mdFiles) {
@@ -1870,6 +2386,7 @@
     }
     vState.wlMenuOpen = true;
     renderWikilinkMenu();
+    positionWikilinkMenu(view, pos);
   }
 
   function renderWikilinkMenu() {
@@ -1896,73 +2413,23 @@
   }
 
   function insertWikilinkSuggestion(idx) {
-    const editor = $('vault-editor');
     const item = vState.wlItems[idx];
-    if (!editor || !item || vState.wlStartIdx < 0) {
+    if (!cmView || !item || vState.wlStartIdx < 0) {
       hideWikilinkMenu();
       return;
     }
-    const pos = editor.selectionStart;
-    const after = editor.value.slice(pos, pos + 2);
+    const pos = cmView.state.selection.main.head;
+    const after = cmView.state.sliceDoc(pos, Math.min(pos + 2, cmView.state.doc.length));
     const endReplace = after === ']]' ? pos + 2 : pos;
     const insertText = `[[${item.base}]]`;
-    editor.setRangeText(insertText, vState.wlStartIdx, endReplace, 'end');
+    const nextCursor = vState.wlStartIdx + insertText.length;
+
+    cmView.dispatch({
+      changes: { from: vState.wlStartIdx, to: endReplace, insert: insertText },
+      selection: { anchor: nextCursor },
+    });
     hideWikilinkMenu();
-    editor.focus();
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  function handleEditorKeydown(e) {
-    const editor = e.currentTarget;
-
-    if (vState.wlMenuOpen) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        vState.wlSelectedIdx = (vState.wlSelectedIdx + 1) % vState.wlItems.length;
-        renderWikilinkMenu();
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        vState.wlSelectedIdx = (vState.wlSelectedIdx - 1 + vState.wlItems.length) % vState.wlItems.length;
-        renderWikilinkMenu();
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault();
-        insertWikilinkSuggestion(vState.wlSelectedIdx);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        hideWikilinkMenu();
-        return;
-      }
-    }
-
-    const mod = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
-    if (mod && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      saveCurrentNote({ silent: false });
-      return;
-    }
-    if (mod && e.key.toLowerCase() === 'b') {
-      e.preventDefault();
-      wrapEditorSelection(editor, '**', '**');
-      return;
-    }
-    if (mod && e.key.toLowerCase() === 'i') {
-      e.preventDefault();
-      wrapEditorSelection(editor, '*', '*');
-      return;
-    }
-    if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      const start = editor.selectionStart;
-      const end = editor.selectionEnd;
-      editor.setRangeText('  ', start, end, 'end');
-      editor.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    cmView.focus();
   }
 
   // =========================================================================
@@ -2051,7 +2518,6 @@
     if (t === q) return 100;
     if (t.startsWith(q)) return 80;
     if (t.includes(q)) return 60;
-    // Subsequence fuzzy match
     let qi = 0;
     for (let i = 0; i < t.length && qi < q.length; i += 1) {
       if (t[i] === q[qi]) qi += 1;
@@ -2182,8 +2648,13 @@
       await loadTree({ silent: true });
       if (kind === 'file' && createdPath.toLowerCase().endsWith('.md')) {
         await openNote(createdPath);
-        setMode('live');
-        requestAnimationFrame(() => $('vault-editor')?.focus());
+        requestAnimationFrame(() => {
+          if (cmView) {
+            const end = cmView.state.doc.length;
+            cmView.dispatch({ selection: { anchor: end } });
+            cmView.focus();
+          }
+        });
       }
       showVaultToast(kind === 'dir' ? `Folder created: ${createdPath}` : `Note created: ${createdPath}`);
     } catch (err) {
@@ -2356,7 +2827,7 @@
       vState.searchTimer = setTimeout(() => runVaultSearch(q), 220);
     });
 
-    // Mode switch
+    // Mode switch (Live | Source)
     for (const modeBtn of document.querySelectorAll('[data-vault-mode]')) {
       modeBtn.addEventListener('click', () => setMode(modeBtn.dataset.vaultMode));
     }
@@ -2381,30 +2852,6 @@
     // Empty state actions
     $('vault-empty-new')?.addEventListener('click', () => openCreateDialog('file', ''));
     $('vault-empty-switcher')?.addEventListener('click', openQuickSwitcher);
-
-    // Editor
-    const editor = $('vault-editor');
-    if (editor) {
-      editor.addEventListener('input', () => {
-        vState.content = editor.value;
-        scheduleAutosave();
-        updateWikilinkAutocomplete(editor);
-        if (effectiveMode() === 'split') {
-          if (vState.previewTimer) clearTimeout(vState.previewTimer);
-          vState.previewTimer = setTimeout(() => renderReaderAndInspector(), 120);
-        }
-      });
-      editor.addEventListener('keydown', handleEditorKeydown);
-      editor.addEventListener('click', () => updateWikilinkAutocomplete(editor));
-      editor.addEventListener('blur', () => setTimeout(hideWikilinkMenu, 140));
-    }
-
-    // Reader
-    const reader = $('vault-reader');
-    if (reader) {
-      reader.addEventListener('click', handleReaderClick);
-      reader.addEventListener('change', handleReaderChange);
-    }
 
     // Quick Switcher input & keyboard
     const qsInput = $('vault-switcher-input');
@@ -2544,7 +2991,6 @@
     window.addEventListener('resize', () => {
       if (!isVaultViewVisible()) return;
       applyExplorerUI();
-      applyModeUI();
     });
 
     applyExplorerUI();
@@ -2577,9 +3023,8 @@
         return;
       }
       await loadTree({ silent: true });
-      const activeEl = document.activeElement;
-      const isTyping = (activeEl && (activeEl.id === 'vault-editor' || activeEl.classList.contains('vault-live-textarea'))) || Boolean(vState.liveEdit);
-      if (vState.activePath && vState.activeKind === 'note' && !vState.dirty && !vState.saving && !isTyping) {
+      const isFocused = Boolean(cmView && cmView.hasFocus);
+      if (vState.activePath && vState.activeKind === 'note' && !vState.dirty && !vState.saving && !isFocused) {
         await openNote(vState.activePath, '', { preserveScroll: true, isExternalReload: true });
       }
     },

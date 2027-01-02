@@ -16,7 +16,7 @@
   <title>Calendar — Canopy</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/styles.css?v=21">
+  <link rel="stylesheet" href="/styles.css?v=22">
 </head>
 <body>
   <a href="#page-main" class="skip-link visually-hidden">Skip to content</a>
@@ -622,7 +622,7 @@
                   <span class="vault-save-status" id="vault-save-status" aria-live="polite"></span>
 
                   <div class="vault-mode-switch" role="group" aria-label="Note view mode" id="vault-mode-switch">
-                    <button type="button" class="vault-mode-btn is-active" data-vault-mode="live" aria-pressed="true" title="Obsidian-style Live Preview (click any block to edit)">Live</button>
+                    <button type="button" class="vault-mode-btn is-active" data-vault-mode="live" aria-pressed="true" title="Obsidian-style Live Preview">Live</button>
                     <button type="button" class="vault-mode-btn" data-vault-mode="source" aria-pressed="false" title="Raw Markdown source">Source</button>
                   </div>
 
@@ -661,18 +661,10 @@
               <!-- Non-Markdown Asset Viewer -->
               <div class="vault-asset-view" id="vault-asset-view" hidden></div>
 
-              <!-- Markdown Live Preview & Source Workspace -->
+              <!-- Markdown Live Preview & Source Workspace (Single-Surface CodeMirror 6) -->
               <div class="vault-note-container" id="vault-note-container" data-mode="live" hidden>
-                <div class="vault-edit-pane" id="vault-edit-pane">
-                  <div class="vault-editor-wrap">
-                    <label for="vault-editor" class="visually-hidden">Note Markdown editor</label>
-                    <textarea id="vault-editor" class="vault-editor" placeholder="Write Markdown... Type [[ to link a note." spellcheck="true"></textarea>
-                    <div class="vault-wikilink-menu" id="vault-wikilink-menu" role="listbox" aria-label="Link to note" hidden></div>
-                  </div>
-                </div>
-                <div class="vault-reading-pane" id="vault-reading-pane">
-                  <article id="vault-reader" class="vault-reader"></article>
-                </div>
+                <div class="vault-cm-host" id="vault-cm-host" aria-label="Note Markdown editor"></div>
+                <div class="vault-wikilink-menu" id="vault-wikilink-menu" role="listbox" aria-label="Link to note" hidden></div>
               </div>
             </div>
 
@@ -1524,7 +1516,8 @@
   </dialog>
 
   <script src="/vendor/katex/katex.min.js" defer></script>
-  <script src="/obsidian.js?v=21" defer></script>
+  <script src="/vendor/cm6/cm6.bundle.js" defer></script>
+  <script src="/obsidian.js?v=22" defer></script>
   <script type="module" src="/app.js?v=21"></script>
 </body>
 </html>

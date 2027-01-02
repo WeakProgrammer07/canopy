@@ -930,6 +930,7 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Get, "/obsidian.js", 8u32)?
     b.add(http.Method.Get, "/vendor/katex/{file}", 6u32)?
     b.add(http.Method.Get, "/vendor/katex/fonts/{file}", 7u32)?
+    b.add(http.Method.Get, "/vendor/cm6/{file}", 9u32)?
 
     // Workspace state & config
     b.add(http.Method.Get, "/api/state", 10u32)?
@@ -1034,6 +1035,18 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 return http.Response.text(404u16, "Vendor font not found\n")
             }
             serve_vendor_static_file(web_dir, "vendor/katex/fonts/${file}", "font/woff2")
+        },
+        9u32 => {
+            let file: str = url_decode_path_segment(req.param(0u64) ?? "")
+            if !is_safe_katex_asset(file) {
+                return http.Response.text(404u16, "Vendor asset not found\n")
+            }
+            let ctype: str = if std.text.ascii_lower_str(file).ends_with(".css") {
+                "text/css; charset=utf-8"
+            } else {
+                "application/javascript; charset=utf-8"
+            }
+            serve_vendor_static_file(web_dir, "vendor/cm6/${file}", ctype)
         },
 
         10u32 => {
