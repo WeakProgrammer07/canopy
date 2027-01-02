@@ -577,7 +577,7 @@ function ensureVaultAssetsLoaded() {
   vaultAssetsPromise = (async () => {
     await loadScriptOnce('/vendor/katex/katex.min.js');
     await loadScriptOnce('/vendor/cm6/cm6.bundle.js');
-    await loadScriptOnce('/obsidian.js?v=29');
+    await loadScriptOnce('/obsidian.js?v=30');
   })().catch((err) => {
     vaultAssetsPromise = null;
     console.warn('Could not load Vault assets:', err);
@@ -671,8 +671,9 @@ function updateHandwritingBodyClass() {
 
 function setActiveView(view) {
   const prevView = state.activeView;
-  if (prevView === 'notes' && view !== 'notes' && state.noteDirty) {
-    saveCurrentDailyNote({ silent: true });
+  if (prevView === 'notes' && view !== 'notes') {
+    if (state.noteDirty) saveCurrentDailyNote({ silent: true });
+    stopDictation();
   }
   state.activeView = view;
   state.tagFilter = '';
@@ -2569,21 +2570,29 @@ function openSettingsDialog(initialTab) {
 // =========================================================================
 
 function setNoteTab(tab) {
-  state.noteTab = tab === 'preview' ? 'preview' : (tab === 'handwrite' ? 'handwrite' : 'write');
+  const prevTab = state.noteTab;
+  state.noteTab = tab === 'preview' ? 'preview' : (tab === 'handwrite' ? 'handwrite' : (tab === 'dictate' ? 'dictate' : 'write'));
+  if (prevTab === 'dictate' && state.noteTab !== 'dictate') {
+    stopDictation();
+  }
   const writeBtn = document.getElementById('tab-note-write');
   const prevBtn = document.getElementById('tab-note-preview');
   const hwBtn = document.getElementById('tab-note-handwrite');
+  const dicBtn = document.getElementById('tab-note-dictate');
   const writePanel = document.getElementById('panel-note-write');
   const prevPanel = document.getElementById('panel-note-preview');
   const hwPanel = document.getElementById('panel-note-handwrite');
+  const dicPanel = document.getElementById('panel-note-dictate');
 
   const isWrite = state.noteTab === 'write';
   const isPreview = state.noteTab === 'preview';
   const isHandwrite = state.noteTab === 'handwrite';
+  const isDictate = state.noteTab === 'dictate';
 
   writeBtn.setAttribute('aria-selected', String(isWrite));
   prevBtn.setAttribute('aria-selected', String(isPreview));
   hwBtn.setAttribute('aria-selected', String(isHandwrite));
+  if (dicBtn) dicBtn.setAttribute('aria-selected', String(isDictate));
 
   if (isWrite) writePanel.removeAttribute('hidden');
   else writePanel.setAttribute('hidden', 'until-found');
@@ -2604,10 +2613,221 @@ function setNoteTab(tab) {
   } else {
     hwPanel.setAttribute('hidden', 'until-found');
   }
+
+  if (dicPanel) {
+    if (isDictate) dicPanel.removeAttribute('hidden');
+    else dicPanel.setAttribute('hidden', 'until-found');
+  }
   updateHandwritingBodyClass();
   if (isHandwrite) {
     requestAnimationFrame(() => resizeAndRedrawHandwriteCanvas());
   }
+}
+
+// =========================================================================
+// Dictation (Web Speech API — local browser speech-to-text)
+// =========================================================================
+
+const dictateState = {
+  recognition: null,
+  active: false,
+  lang: 'en-CA',
+};
+
+function getSpeechRecognitionCtor() {
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function updateDictateWordCount() {
+  const ta = document.getElementById('dictate-transcript');
+  const countEl = document.getElementById('dictate-word-count');
+  if (!ta || !countEl) return;
+  const text = ta.value.trim();
+  const words = text ? text.split(/\s+/).length : 0;
+  countEl.textContent = `${words} ${words === 1 ? 'word' : 'words'}`;
+}
+
+function setDictateUI(active, statusText) {
+  const panel = document.querySelector('.dictate-panel');
+  const btn = document.getElementById('btn-dictate-toggle');
+  const txt = document.getElementById('dictate-status-text');
+  const interim = document.getElementById('dictate-interim');
+  if (panel) panel.classList.toggle('is-recording', active);
+  if (btn) btn.textContent = active ? 'Stop recording' : 'Start recording';
+  if (txt && statusText) txt.textContent = statusText;
+  if (!active && interim) {
+    interim.textContent = '';
+    interim.hidden = true;
+  }
+}
+
+function stopDictation(statusText = 'Ready') {
+  dictateState.active = false;
+  if (dictateState.recognition) {
+    try { dictateState.recognition.stop(); } catch (_) {}
+  }
+  setDictateUI(false, statusText);
+}
+
+function startDictation() {
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) {
+    setDictateUI(false, 'Unsupported in this browser');
+    showToast('Speech recognition is not supported in this browser. Try Safari or Chrome.', true);
+    return;
+  }
+  if (dictateState.active) return;
+
+  const langSelect = document.getElementById('dictate-lang');
+  dictateState.lang = langSelect ? langSelect.value : 'en-CA';
+
+  const rec = new Ctor();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.lang = dictateState.lang;
+  dictateState.recognition = rec;
+  dictateState.active = true;
+  setDictateUI(true, 'Listening...');
+
+  rec.onresult = (event) => {
+    const ta = document.getElementById('dictate-transcript');
+    const interimEl = document.getElementById('dictate-interim');
+    let finalChunk = '';
+    let interimChunk = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const res = event.results[i];
+      const transcript = res[0]?.transcript || '';
+      if (res.isFinal) finalChunk += transcript;
+      else interimChunk += transcript;
+    }
+    if (finalChunk && ta) {
+      const trimmed = finalChunk.trim();
+      if (trimmed) {
+        const cur = ta.value;
+        const needsSpace = cur.length > 0 && !/\s$/.test(cur);
+        ta.value = `${cur}${needsSpace ? ' ' : ''}${trimmed}`;
+        updateDictateWordCount();
+      }
+    }
+    if (interimEl) {
+      const iText = interimChunk.trim();
+      interimEl.textContent = iText;
+      interimEl.hidden = !iText;
+    }
+  };
+
+  rec.onerror = (event) => {
+    const err = event?.error || '';
+    if (err === 'no-speech') return;
+    if (err === 'not-allowed' || err === 'service-not-allowed') {
+      stopDictation('Mic access denied');
+      showToast('Microphone permission denied. Allow microphone access in browser settings.', true);
+      return;
+    }
+    if (err === 'aborted') return;
+    stopDictation('Stopped');
+    showToast(`Dictation error: ${err || 'unknown'}`, true);
+  };
+
+  rec.onend = () => {
+    if (!dictateState.active) {
+      setDictateUI(false, 'Ready');
+      return;
+    }
+    // Auto-restart after natural pauses on iOS Safari / Chrome while recording is active
+    setTimeout(() => {
+      if (!dictateState.active) return;
+      try {
+        rec.start();
+      } catch (_) {
+        stopDictation('Paused');
+      }
+    }, 150);
+  };
+
+  try {
+    rec.start();
+  } catch (err) {
+    stopDictation('Ready');
+    showToast(`Could not start dictation: ${err.message}`, true);
+  }
+}
+
+function setupDictateControls() {
+  const toggleBtn = document.getElementById('btn-dictate-toggle');
+  const langSelect = document.getElementById('dictate-lang');
+  const ta = document.getElementById('dictate-transcript');
+  const clearBtn = document.getElementById('btn-dictate-clear');
+  const copyBtn = document.getElementById('btn-dictate-copy');
+  const insertBtn = document.getElementById('btn-dictate-insert');
+  if (!toggleBtn || !ta) return;
+
+  try {
+    const savedLang = localStorage.getItem('canopy-dictate-lang');
+    if (savedLang && langSelect) {
+      langSelect.value = savedLang;
+      dictateState.lang = savedLang;
+    }
+  } catch (_) {}
+
+  toggleBtn.addEventListener('click', () => {
+    if (dictateState.active) stopDictation('Ready');
+    else startDictation();
+  });
+
+  langSelect?.addEventListener('change', () => {
+    dictateState.lang = langSelect.value;
+    try { localStorage.setItem('canopy-dictate-lang', dictateState.lang); } catch (_) {}
+    if (dictateState.active) {
+      stopDictation('Switching...');
+      setTimeout(() => startDictation(), 120);
+    }
+  });
+
+  ta.addEventListener('input', updateDictateWordCount);
+
+  clearBtn?.addEventListener('click', () => {
+    ta.value = '';
+    updateDictateWordCount();
+    const interimEl = document.getElementById('dictate-interim');
+    if (interimEl) {
+      interimEl.textContent = '';
+      interimEl.hidden = true;
+    }
+  });
+
+  copyBtn?.addEventListener('click', async () => {
+    const text = ta.value.trim();
+    if (!text) {
+      showToast('Nothing to copy yet.', true);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Copied dictated text.');
+    } catch (_) {
+      showToast('Could not copy to clipboard.', true);
+    }
+  });
+
+  insertBtn?.addEventListener('click', () => {
+    const text = ta.value.trim();
+    if (!text) {
+      showToast('Record or type some text first.', true);
+      return;
+    }
+    stopDictation('Ready');
+    const editor = document.getElementById('daily-note-editor');
+    const cur = editor.value.trimEnd();
+    editor.value = cur ? `${cur}\n\n${text}` : text;
+    editor.dispatchEvent(new Event('input'));
+    ta.value = '';
+    updateDictateWordCount();
+    setNoteTab('write');
+    showToast('Inserted dictation into daily note.');
+  });
+
+  updateDictateWordCount();
 }
 
 function appendInlineMarkdown(parent, text, linkMap) {
@@ -3722,7 +3942,9 @@ function bindEvents() {
   document.getElementById('panel-note-preview').addEventListener('beforematch', () => setNoteTab('preview'));
   document.getElementById('panel-note-write').addEventListener('beforematch', () => setNoteTab('write'));
   document.getElementById('panel-note-handwrite').addEventListener('beforematch', () => setNoteTab('handwrite'));
+  document.getElementById('panel-note-dictate')?.addEventListener('beforematch', () => setNoteTab('dictate'));
   setupHandwriteCanvas();
+  setupDictateControls();
 
   const noteEditor = document.getElementById('daily-note-editor');
   noteEditor.addEventListener('input', () => {
