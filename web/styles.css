@@ -470,6 +470,126 @@
   --accent-on-dark: #1a1308;
 }
 
+:root[data-theme="fern"],
+.theme-card[data-preview="fern"] {
+  --bg-light: #f9faf9;
+  --bg-dark: #171917;
+  --sidebar-light: #f1f3f1;
+  --sidebar-dark: #1e201e;
+  --subtle-light: #f4f6f4;
+  --subtle-dark: #222422;
+  --border-light: #e2e6e2;
+  --border-dark: #2e312d;
+  --accent-light: #3f6a3c;
+  --accent-dark: #82b57e;
+  --accent-hover-light: #325630;
+  --accent-hover-dark: #97c593;
+  --accent-soft-light: #ebf1ea;
+  --accent-soft-dark: #20291f;
+  --accent-on-light: #f7faf7;
+  --accent-on-dark: #10190f;
+}
+
+:root[data-theme="sage"],
+.theme-card[data-preview="sage"] {
+  --bg-light: #f9faf9;
+  --bg-dark: #181918;
+  --sidebar-light: #f2f3f2;
+  --sidebar-dark: #1e201f;
+  --subtle-light: #f4f5f4;
+  --subtle-dark: #222423;
+  --border-light: #e3e5e3;
+  --border-dark: #2f312f;
+  --accent-light: #526b5c;
+  --accent-dark: #93b09f;
+  --accent-hover-light: #41574a;
+  --accent-hover-dark: #a8c2b3;
+  --accent-soft-light: #ecf0ed;
+  --accent-soft-dark: #222824;
+  --accent-on-light: #f8faf8;
+  --accent-on-dark: #111814;
+}
+
+:root[data-theme="fjord"],
+.theme-card[data-preview="fjord"] {
+  --bg-light: #f9fafb;
+  --bg-dark: #17181b;
+  --sidebar-light: #f0f2f5;
+  --sidebar-dark: #1d1f23;
+  --subtle-light: #f3f5f8;
+  --subtle-dark: #212428;
+  --border-light: #e1e4e9;
+  --border-dark: #2d3136;
+  --accent-light: #355372;
+  --accent-dark: #80a2c7;
+  --accent-hover-light: #29425b;
+  --accent-hover-dark: #96b5d6;
+  --accent-soft-light: #e9eef3;
+  --accent-soft-dark: #1e252e;
+  --accent-on-light: #f7fafc;
+  --accent-on-dark: #0e151d;
+}
+
+:root[data-theme="mist"],
+.theme-card[data-preview="mist"] {
+  --bg-light: #f9fafb;
+  --bg-dark: #18191a;
+  --sidebar-light: #f1f3f4;
+  --sidebar-dark: #1e2021;
+  --subtle-light: #f4f5f6;
+  --subtle-dark: #222425;
+  --border-light: #e2e5e6;
+  --border-dark: #2e3132;
+  --accent-light: #4f6670;
+  --accent-dark: #9ab3be;
+  --accent-hover-light: #3f525b;
+  --accent-hover-dark: #aec4ce;
+  --accent-soft-light: #eceff0;
+  --accent-soft-dark: #212628;
+  --accent-on-light: #f8fafb;
+  --accent-on-dark: #101619;
+}
+
+:root[data-theme="sienna"],
+.theme-card[data-preview="sienna"] {
+  --bg-light: #fafaf9;
+  --bg-dark: #191817;
+  --sidebar-light: #f3f2f1;
+  --sidebar-dark: #1f1e1e;
+  --subtle-light: #f5f4f3;
+  --subtle-dark: #232221;
+  --border-light: #e5e3e1;
+  --border-dark: #302e2d;
+  --accent-light: #8c4f33;
+  --accent-dark: #d19274;
+  --accent-hover-light: #744028;
+  --accent-hover-dark: #dfa589;
+  --accent-soft-light: #f2edea;
+  --accent-soft-dark: #29221e;
+  --accent-on-light: #fcfaf9;
+  --accent-on-dark: #1c100a;
+}
+
+:root[data-theme="basalt"],
+.theme-card[data-preview="basalt"] {
+  --bg-light: #fafafa;
+  --bg-dark: #161617;
+  --sidebar-light: #f2f2f3;
+  --sidebar-dark: #1d1d1e;
+  --subtle-light: #f4f4f5;
+  --subtle-dark: #212122;
+  --border-light: #e3e3e4;
+  --border-dark: #2e2e30;
+  --accent-light: #49494c;
+  --accent-dark: #9e9ea3;
+  --accent-hover-light: #363638;
+  --accent-hover-dark: #b3b3b8;
+  --accent-soft-light: #ededee;
+  --accent-soft-dark: #242426;
+  --accent-on-light: #fafafa;
+  --accent-on-dark: #141416;
+}
+
 /* Explicit Forest preview card tokens so Forest always previews as Forest
    regardless of which theme is currently active on :root */
 .theme-card[data-preview="forest"] {
@@ -2934,6 +3054,22 @@ dialog.modal::backdrop {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+
+.theme-group-label {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  padding-bottom: 2px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.theme-group-label:first-child {
+  margin-top: 0;
 }
 
 @media (max-width: 560px) {
