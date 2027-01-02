@@ -2782,11 +2782,8 @@ function startDictation() {
   const sessionId = ++dictateState.sessionId;
   dictateState.active = true;
   setDictateUI(true, 'Listening...');
-  // Small delay lets iOS/macOS release the previous audio session before re-acquiring
-  dictateState.restartTimer = setTimeout(() => {
-    dictateState.restartTimer = null;
-    launchDictationSession(sessionId);
-  }, 80);
+  // Call start() synchronously inside the user click gesture (required by Safari/Chrome)
+  launchDictationSession(sessionId);
 }
 
 function setupDictateControls() {
