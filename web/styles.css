@@ -2285,7 +2285,6 @@ button {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
   gap: 14px;
-  margin-top: 6px;
 }
 
 .list-card {

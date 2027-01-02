@@ -1681,19 +1681,12 @@ async function toggleSubtask(task, subtaskId) {
 
 function renderListsOverview() {
   const grid = document.getElementById('lists-grid');
-  const sub = document.getElementById('lists-overview-sub');
   if (!grid) return;
 
   const allLists = (state.snapshot.lists || []).filter((l) => {
     const itemText = (l.items || []).map((it) => `${it.text} ${it.note || ''}`).join(' ');
     return matchesSearch(`${l.name} ${l.description || ''} ${itemText}`);
   });
-  const totalLists = (state.snapshot.lists || []).length;
-  if (sub) {
-    sub.textContent = totalLists === 0
-      ? 'Create custom checklists kept separate from Tasks.'
-      : `${totalLists} ${totalLists === 1 ? 'list' : 'lists'} kept separate from Tasks.`;
-  }
 
   grid.innerHTML = '';
 
