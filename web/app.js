@@ -258,7 +258,7 @@ function getStoredPalette() {
 }
 
 function applyPalette(palette) {
-  const valid = ['forest', 'coastal', 'desert', 'alpine', 'meadow', 'dusk', 'cedar', 'maple', 'glacier', 'lichen', 'orchard', 'driftwood'];
+  const valid = ['forest', 'coastal', 'desert', 'alpine', 'meadow', 'dusk', 'cedar', 'maple', 'glacier', 'lichen', 'orchard', 'driftwood', 'pine', 'lagoon', 'lavender', 'slate', 'rosehip', 'amber'];
   const next = valid.includes(palette) ? palette : 'forest';
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem('canopy-palette', next); } catch (_) {}
