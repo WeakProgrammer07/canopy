@@ -66,6 +66,13 @@
               </button>
             </li>
             <li>
+              <button type="button" class="nav-item" data-nav="lists">
+                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <span class="nav-label">Lists</span>
+                <span class="nav-meta" id="count-lists"></span>
+              </button>
+            </li>
+            <li>
               <button type="button" class="nav-item" data-nav="timer">
                 <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.2V13l2.6 1.6M9.5 3.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
                 <span class="nav-label">Timer</span>
@@ -89,19 +96,6 @@
               </button>
             </li>
           </ul>
-        </nav>
-
-        <div class="sidebar-divider"></div>
-
-        <div class="lists-section-head">
-          <span class="sidebar-heading" id="lists-heading">Lists</span>
-          <button type="button" class="icon-btn" id="btn-new-list" aria-label="New list">
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-          </button>
-        </div>
-
-        <nav class="lists-scroll" aria-labelledby="lists-heading">
-          <ul class="nav-list" id="sidebar-lists" role="list"></ul>
         </nav>
 
         <div class="sidebar-footer">
@@ -312,10 +306,29 @@
           <div class="task-rows" id="task-rows"></div>
         </section>
 
+        <!-- View: Lists Overview (Card Grid) -->
+        <section id="view-lists" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1 id="lists-overview-heading" tabindex="-1">Lists</h1>
+              <p class="page-sub" id="lists-overview-sub">Custom checklists kept separate from Tasks.</p>
+            </div>
+            <div class="list-head-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-lists-new">New list</button>
+            </div>
+          </div>
+
+          <div class="lists-grid" id="lists-grid"></div>
+        </section>
+
         <!-- View: Custom List (uncluttered checklist, separate from Tasks) -->
         <section id="view-list" class="view-section" hidden>
           <div class="page-head">
             <div class="list-head-left">
+              <button type="button" class="quiet-btn list-back-btn" id="btn-back-to-lists">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span>All lists</span>
+              </button>
               <div class="list-title-row">
                 <span class="list-title-dot" id="custom-list-dot" aria-hidden="true"></span>
                 <h1 id="custom-list-heading" tabindex="-1">List</h1>

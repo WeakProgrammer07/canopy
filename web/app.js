@@ -553,6 +553,7 @@ function renderAll() {
   const isNotes = state.activeView === 'notes';
   const isVault = state.activeView === 'vault';
   const isTimer = state.activeView === 'timer';
+  const isListsOverview = state.activeView === 'lists';
   const isList = state.activeView.startsWith('list:');
 
   document.getElementById('view-calendar').hidden = !isCalendar;
@@ -560,6 +561,7 @@ function renderAll() {
   document.getElementById('view-tasks').hidden = !isTasks;
   document.getElementById('view-notes').hidden = !isNotes;
   document.getElementById('view-vault').hidden = !isVault;
+  document.getElementById('view-lists').hidden = !isListsOverview;
   document.getElementById('view-list').hidden = !isList;
   document.getElementById('view-timer').hidden = !isTimer;
   document.body.classList.toggle('is-vault-view', isVault);
@@ -583,6 +585,8 @@ function renderAll() {
   } else if (isNotes) {
     renderNotesView();
     if (!state.noteDirty) loadDailyNoteView(state.noteDate, { silent: true });
+  } else if (isListsOverview) {
+    renderListsOverview();
   } else if (isList) {
     renderCustomListView();
   } else if (isTimer) {
@@ -620,16 +624,23 @@ function setActiveView(view) {
 function renderSidebarAndNav() {
   const activeTaskCount = allTasks().filter((t) => !t.done).length;
   document.getElementById('count-tasks').textContent = activeTaskCount > 0 ? String(activeTaskCount) : '';
+  const listsCountEl = document.getElementById('count-lists');
+  if (listsCountEl) {
+    const nLists = (state.snapshot.lists || []).length;
+    listsCountEl.textContent = nLists > 0 ? String(nLists) : '';
+  }
   document.getElementById('count-timer').textContent = state.pomo.running ? formatClock(state.pomo.remainingSec) : '';
 
+  const navMatch = state.activeView.startsWith('list:') ? 'lists' : state.activeView;
   for (const btn of document.querySelectorAll('.nav-item[data-nav]')) {
-    btn.classList.toggle('is-active', btn.dataset.nav === state.activeView);
+    btn.classList.toggle('is-active', btn.dataset.nav === navMatch);
   }
   for (const btn of document.querySelectorAll('.tabbar-btn[data-nav]')) {
-    btn.classList.toggle('is-active', btn.dataset.nav === state.activeView);
+    btn.classList.toggle('is-active', btn.dataset.nav === navMatch);
   }
 
   const ul = document.getElementById('sidebar-lists');
+  if (!ul) return;
   ul.innerHTML = '';
   if (state.snapshot.lists.length === 0) {
     const li = document.createElement('li');
@@ -814,6 +825,10 @@ function renderTopbar() {
   } else if (state.activeView === 'timer') {
     title = 'Timer';
     addBtn.hidden = true;
+  } else if (state.activeView === 'lists') {
+    title = 'Lists';
+    addBtn.textContent = 'New list';
+    addBtn.hidden = false;
   } else if (state.activeView.startsWith('list:')) {
     const l = findListById(state.activeView.slice(5));
     title = l ? `Lists / ${l.name}` : 'List';
@@ -1683,6 +1698,84 @@ async function toggleSubtask(task, subtaskId) {
 // Custom List View (`lists/<slug>.md`) — simple, uncluttered checklist
 // =========================================================================
 
+function renderListsOverview() {
+  const grid = document.getElementById('lists-grid');
+  const sub = document.getElementById('lists-overview-sub');
+  if (!grid) return;
+
+  const allLists = (state.snapshot.lists || []).filter((l) => {
+    const itemText = (l.items || []).map((it) => `${it.text} ${it.note || ''}`).join(' ');
+    return matchesSearch(`${l.name} ${l.description || ''} ${itemText}`);
+  });
+  const totalLists = (state.snapshot.lists || []).length;
+  if (sub) {
+    sub.textContent = totalLists === 0
+      ? 'Create custom checklists kept separate from Tasks.'
+      : `${totalLists} ${totalLists === 1 ? 'list' : 'lists'} kept separate from Tasks.`;
+  }
+
+  grid.innerHTML = '';
+
+  for (const list of allLists) {
+    const items = list.items || [];
+    const total = items.length;
+    const done = items.filter((it) => it.done).length;
+    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    const color = list.color || '#5c7461';
+    const previewItems = items.filter((it) => !it.done).slice(0, 3);
+    const remaining = Math.max(0, items.filter((it) => !it.done).length - previewItems.length);
+
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'list-card';
+    card.style.setProperty('--list-color', color);
+    card.addEventListener('click', () => setActiveView(`list:${list.id}`));
+
+    const head = document.createElement('div');
+    head.className = 'list-card-head';
+    head.innerHTML = `<span class="list-dot" style="background:${escapeHtml(color)}"></span><span class="list-card-title">${escapeHtml(list.name)}</span>`;
+    card.appendChild(head);
+
+    if (list.description) {
+      const desc = document.createElement('p');
+      desc.className = 'list-card-desc';
+      desc.textContent = list.description;
+      card.appendChild(desc);
+    }
+
+    const prog = document.createElement('div');
+    prog.className = 'list-card-progress';
+    prog.innerHTML = `<div class="list-card-bar"><span class="list-card-bar-fill" style="width:${pct}%"></span></div><span class="list-card-count">${total === 0 ? 'Empty' : `${done} / ${total}`}</span>`;
+    card.appendChild(prog);
+
+    if (previewItems.length > 0) {
+      const ul = document.createElement('ul');
+      ul.className = 'list-card-preview';
+      for (const it of previewItems) {
+        const li = document.createElement('li');
+        li.textContent = it.text;
+        ul.appendChild(li);
+      }
+      if (remaining > 0) {
+        const more = document.createElement('li');
+        more.className = 'is-more';
+        more.textContent = `+${remaining} more`;
+        ul.appendChild(more);
+      }
+      card.appendChild(ul);
+    }
+
+    grid.appendChild(card);
+  }
+
+  const addCard = document.createElement('button');
+  addCard.type = 'button';
+  addCard.className = 'list-card list-card-new';
+  addCard.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>New list</span>`;
+  addCard.addEventListener('click', () => openListDialog(null));
+  grid.appendChild(addCard);
+}
+
 function renderCustomListView() {
   const lid = state.activeView.slice(5);
   const list = findListById(lid);
@@ -2298,7 +2391,7 @@ async function performDeleteList(id) {
   try {
     await api(`/api/lists/${encodeURIComponent(id)}`, { method: 'DELETE' });
     state.pendingDeleteListId = '';
-    if (state.activeView === `list:${id}`) state.activeView = 'tasks';
+    if (state.activeView === `list:${id}`) state.activeView = 'lists';
     showToast('List deleted.');
     await refreshState();
   } catch (err) {
@@ -3466,7 +3559,9 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('btn-new-list').addEventListener('click', () => openListDialog(null));
+  document.getElementById('btn-new-list')?.addEventListener('click', () => openListDialog(null));
+  document.getElementById('btn-lists-new')?.addEventListener('click', () => openListDialog(null));
+  document.getElementById('btn-back-to-lists')?.addEventListener('click', () => setActiveView('lists'));
   document.getElementById('btn-open-settings').addEventListener('click', openSettingsDialog);
   document.getElementById('mini-timer-pill').addEventListener('click', () => setActiveView('timer'));
 
@@ -3480,7 +3575,7 @@ function bindEvents() {
     else if (state.activeView === 'weekly') openEventDialog(null, state.selectedDate, 'weekly');
     else if (state.activeView === 'tasks') openTaskDialog(null);
     else if (state.activeView === 'vault') window.CanopyVault?.openNewNoteDialog?.();
-    else if (state.activeView.startsWith('list:')) openListDialog(null);
+    else if (state.activeView === 'lists' || state.activeView.startsWith('list:')) openListDialog(null);
   });
 
   // Calendar controls
