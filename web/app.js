@@ -2632,6 +2632,8 @@ const dictateState = {
   recognition: null,
   active: false,
   lang: 'en-CA',
+  sessionId: 0,
+  restartTimer: null,
 };
 
 function getSpeechRecognitionCtor() {
@@ -2661,35 +2663,49 @@ function setDictateUI(active, statusText) {
   }
 }
 
-function stopDictation(statusText = 'Ready') {
-  dictateState.active = false;
-  if (dictateState.recognition) {
-    try { dictateState.recognition.stop(); } catch (_) {}
+function teardownDictationRecognition() {
+  if (dictateState.restartTimer) {
+    clearTimeout(dictateState.restartTimer);
+    dictateState.restartTimer = null;
   }
+  const prev = dictateState.recognition;
+  dictateState.recognition = null;
+  if (prev) {
+    prev.onstart = null;
+    prev.onresult = null;
+    prev.onerror = null;
+    prev.onend = null;
+    try { prev.abort(); } catch (_) {
+      try { prev.stop(); } catch (_) {}
+    }
+  }
+}
+
+function stopDictation(statusText = 'Ready') {
+  dictateState.sessionId += 1;
+  dictateState.active = false;
+  teardownDictationRecognition();
   setDictateUI(false, statusText);
 }
 
-function startDictation() {
+function launchDictationSession(sessionId) {
   const Ctor = getSpeechRecognitionCtor();
-  if (!Ctor) {
-    setDictateUI(false, 'Unsupported in this browser');
-    showToast('Speech recognition is not supported in this browser. Try Safari or Chrome.', true);
-    return;
-  }
-  if (dictateState.active) return;
+  if (!Ctor || !dictateState.active || dictateState.sessionId !== sessionId) return;
 
-  const langSelect = document.getElementById('dictate-lang');
-  dictateState.lang = langSelect ? langSelect.value : 'en-CA';
-
+  teardownDictationRecognition();
   const rec = new Ctor();
   rec.continuous = true;
   rec.interimResults = true;
   rec.lang = dictateState.lang;
   dictateState.recognition = rec;
-  dictateState.active = true;
-  setDictateUI(true, 'Listening...');
+
+  rec.onstart = () => {
+    if (dictateState.sessionId !== sessionId || !dictateState.active) return;
+    setDictateUI(true, 'Listening...');
+  };
 
   rec.onresult = (event) => {
+    if (dictateState.sessionId !== sessionId || !dictateState.active) return;
     const ta = document.getElementById('dictate-transcript');
     const interimEl = document.getElementById('dictate-interim');
     let finalChunk = '';
@@ -2717,32 +2733,31 @@ function startDictation() {
   };
 
   rec.onerror = (event) => {
+    if (dictateState.sessionId !== sessionId) return;
     const err = event?.error || '';
-    if (err === 'no-speech') return;
+    if (err === 'no-speech' || err === 'aborted') return;
     if (err === 'not-allowed' || err === 'service-not-allowed') {
       stopDictation('Mic access denied');
       showToast('Microphone permission denied. Allow microphone access in browser settings.', true);
       return;
     }
-    if (err === 'aborted') return;
     stopDictation('Stopped');
     showToast(`Dictation error: ${err || 'unknown'}`, true);
   };
 
   rec.onend = () => {
+    if (dictateState.sessionId !== sessionId) return;
+    dictateState.recognition = null;
     if (!dictateState.active) {
       setDictateUI(false, 'Ready');
       return;
     }
-    // Auto-restart after natural pauses on iOS Safari / Chrome while recording is active
-    setTimeout(() => {
-      if (!dictateState.active) return;
-      try {
-        rec.start();
-      } catch (_) {
-        stopDictation('Paused');
-      }
-    }, 150);
+    // Always create a fresh SpeechRecognition instance after pauses (Safari/Chrome bug workaround)
+    dictateState.restartTimer = setTimeout(() => {
+      dictateState.restartTimer = null;
+      if (!dictateState.active || dictateState.sessionId !== sessionId) return;
+      launchDictationSession(sessionId);
+    }, 200);
   };
 
   try {
@@ -2751,6 +2766,27 @@ function startDictation() {
     stopDictation('Ready');
     showToast(`Could not start dictation: ${err.message}`, true);
   }
+}
+
+function startDictation() {
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) {
+    setDictateUI(false, 'Unsupported in this browser');
+    showToast('Speech recognition is not supported in this browser. Try Safari or Chrome.', true);
+    return;
+  }
+  const langSelect = document.getElementById('dictate-lang');
+  dictateState.lang = langSelect ? langSelect.value : 'en-CA';
+
+  teardownDictationRecognition();
+  const sessionId = ++dictateState.sessionId;
+  dictateState.active = true;
+  setDictateUI(true, 'Listening...');
+  // Small delay lets iOS/macOS release the previous audio session before re-acquiring
+  dictateState.restartTimer = setTimeout(() => {
+    dictateState.restartTimer = null;
+    launchDictationSession(sessionId);
+  }, 80);
 }
 
 function setupDictateControls() {
