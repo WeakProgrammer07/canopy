@@ -63,6 +63,7 @@ pub struct ServerState {
     pub cache_misses: u64 = 0u64,
     pub git_busy: bool = false,
     pub gcal_busy: bool = false,
+    pub git_refresh_pending: bool = false,
     pub started_ms: u64 = 0u64,
 }
 
@@ -88,7 +89,10 @@ pub shareable service StateStore {
     fn invalidate_and_bump_revision() -> u64
     fn get_cache_stats() -> VaultCacheStats
     fn get_git_cache(key: str, now_ms: u64) -> Option<GitCache>
+    fn get_git_cache_any(key: str) -> Option<GitCache>
     fn set_git_cache(move c: GitCache, at_revision: u64)
+    fn request_git_refresh()
+    fn take_git_refresh_request() -> bool
     fn get_notes_index(root: str) -> Option<NotesIndex>
     fn set_notes_index(move idx: NotesIndex, at_revision: u64)
     fn get_cached_asset(root: str, key: str) -> Option<CachedAssetEntry>
@@ -201,10 +205,34 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
             }
         })
     }
+    fn get_git_cache_any(key: str) -> Option<GitCache> {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            match s.git_cache.clone() {
+                .Some(c) => if c.key == key { .Some(c) } else { .None },
+                .None => .None,
+            }
+        })
+    }
     fn set_git_cache(move c: GitCache, at_revision: u64) {
         std.sync.Shared.with_mutex(state, { mut s =>
             if s.revision == at_revision {
                 s.git_cache = .Some(move c)
+                s.git_refresh_pending = false
+            }
+        })
+    }
+    fn request_git_refresh() {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.git_refresh_pending = true
+        })
+    }
+    fn take_git_refresh_request() -> bool {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if s.git_refresh_pending {
+                s.git_refresh_pending = false
+                true
+            } else {
+                false
             }
         })
     }
@@ -674,6 +702,24 @@ priv fn load_vault_cached(cfg: AppConfig) -> VaultCache needs { StateStore, std.
     }
 }
 
+pub fn refresh_git_cache_now() -> GitCache needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let cfg: AppConfig = StateStore.get_config()
+    let sync: SyncRecord = StateStore.get_sync()
+    let obs_sync: SyncRecord = StateStore.get_obsidian_sync()
+    let vroot: str = vault_root(cfg)
+    let now_ms: u64 = now_wall_ms()
+    let git_key: str = "${vroot}|${cfg.obsidian_repo_path}|${sync.last_sync_ms}|${obs_sync.last_sync_ms}"
+    let rev_before: u64 = StateStore.get_revision()
+    let fresh_git: GitCache = GitCache {
+        key: git_key,
+        at_ms: now_ms,
+        vault: inspect_git_status(cfg, sync),
+        obsidian: inspect_obsidian_git_status(cfg, obs_sync),
+    }
+    StateStore.set_git_cache(fresh_git.clone(), rev_before)
+    fresh_git
+}
+
 priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let cfg: AppConfig = StateStore.get_config()
     let sync: SyncRecord = StateStore.get_sync()
@@ -686,18 +732,15 @@ priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, st
     let pomo: PomodoroFileData = vault.pomodoro.clone()
     let now_ms: u64 = now_wall_ms()
     let git_key: str = "${vroot}|${cfg.obsidian_repo_path}|${sync.last_sync_ms}|${obs_sync.last_sync_ms}"
-    let git: GitCache = match StateStore.get_git_cache(git_key, now_ms) {
+    let git: GitCache = match StateStore.get_git_cache(git_key.clone(), now_ms) {
         .Some(c) => c,
-        .None => {
-            let rev_before: u64 = StateStore.get_revision()
-            let fresh_git: GitCache = GitCache {
-                key: git_key.clone(),
-                at_ms: now_ms,
-                vault: inspect_git_status(cfg, sync),
-                obsidian: inspect_obsidian_git_status(cfg, obs_sync),
-            }
-            StateStore.set_git_cache(fresh_git.clone(), rev_before)
-            fresh_git
+        .None => match StateStore.get_git_cache_any(git_key) {
+            .Some(stale) => {
+                // Stale-while-revalidate: serve immediately and refresh off the HTTP thread
+                StateStore.request_git_refresh()
+                stale
+            },
+            .None => refresh_git_cache_now(),
         },
     }
     let gstatus: GitStatus = git.vault.clone()

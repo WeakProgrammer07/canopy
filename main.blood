@@ -165,11 +165,17 @@ pub fn run_sync_worker_steps() needs { StateStore, WatchSignalStore, GcalTranspo
 }
 
 priv fn run_sync_worker_loop(sig_box: std.sync.Shared<std.sync.Mutex<WatchSignal>>) needs { StateStore, WatchSignalStore, GcalTransport, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    // Pre-warm GitCache off the HTTP reactor right at startup
+    let _warm: GitCache = refresh_git_cache_now()
     let next_run_ms: u64 = now_wall_ms() + 15_000u64
     loop {
         let should_stop: bool = std.sync.Shared.with_mutex(sig_box, { mut s => s.stop })
         if should_stop {
             break
+        }
+        if StateStore.take_git_refresh_request() {
+            let _refreshed: GitCache = refresh_git_cache_now()
+            WatchSignalStore.push_reason("git_status_refreshed")
         }
         if now_wall_ms() >= next_run_ms {
             run_sync_worker_steps()
