@@ -2634,7 +2634,13 @@ const dictateState = {
   lang: 'en-CA',
   sessionId: 0,
   restartTimer: null,
+  lastInterim: '',
 };
+
+function isIOSDevice() {
+  return /iP(hone|od|ad)/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
 
 function getSpeechRecognitionCtor() {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
@@ -2647,6 +2653,16 @@ function updateDictateWordCount() {
   const text = ta.value.trim();
   const words = text ? text.split(/\s+/).length : 0;
   countEl.textContent = `${words} ${words === 1 ? 'word' : 'words'}`;
+}
+
+function appendDictateText(chunk) {
+  const ta = document.getElementById('dictate-transcript');
+  const trimmed = String(chunk || '').trim();
+  if (!ta || !trimmed) return;
+  const cur = ta.value;
+  const needsSpace = cur.length > 0 && !/\s$/.test(cur);
+  ta.value = `${cur}${needsSpace ? ' ' : ''}${trimmed}`;
+  updateDictateWordCount();
 }
 
 function setDictateUI(active, statusText) {
@@ -2663,7 +2679,21 @@ function setDictateUI(active, statusText) {
   }
 }
 
-function teardownDictationRecognition() {
+function flushDictateInterim() {
+  if (dictateState.lastInterim) {
+    appendDictateText(dictateState.lastInterim);
+    dictateState.lastInterim = '';
+  }
+  const interimEl = document.getElementById('dictate-interim');
+  if (interimEl) {
+    interimEl.textContent = '';
+    interimEl.hidden = true;
+  }
+}
+
+function stopDictation(statusText = 'Ready') {
+  dictateState.sessionId += 1;
+  dictateState.active = false;
   if (dictateState.restartTimer) {
     clearTimeout(dictateState.restartTimer);
     dictateState.restartTimer = null;
@@ -2672,19 +2702,14 @@ function teardownDictationRecognition() {
   dictateState.recognition = null;
   if (prev) {
     prev.onstart = null;
+    prev.onspeechstart = null;
     prev.onresult = null;
     prev.onerror = null;
     prev.onend = null;
-    try { prev.abort(); } catch (_) {
-      try { prev.stop(); } catch (_) {}
-    }
+    // Use stop() rather than abort() so iOS Safari flushes speech cleanly and doesn't wedge SFSpeechRecognizer
+    try { prev.stop(); } catch (_) {}
   }
-}
-
-function stopDictation(statusText = 'Ready') {
-  dictateState.sessionId += 1;
-  dictateState.active = false;
-  teardownDictationRecognition();
+  flushDictateInterim();
   setDictateUI(false, statusText);
 }
 
@@ -2692,41 +2717,43 @@ function launchDictationSession(sessionId) {
   const Ctor = getSpeechRecognitionCtor();
   if (!Ctor || !dictateState.active || dictateState.sessionId !== sessionId) return;
 
-  teardownDictationRecognition();
   const rec = new Ctor();
-  rec.continuous = true;
+  // iOS Safari's continuous mode can stall after stop/restart; single-utterance + auto-restart is far more reliable
+  rec.continuous = !isIOSDevice();
   rec.interimResults = true;
   rec.lang = dictateState.lang;
   dictateState.recognition = rec;
+  dictateState.lastInterim = '';
 
   rec.onstart = () => {
     if (dictateState.sessionId !== sessionId || !dictateState.active) return;
     setDictateUI(true, 'Listening...');
   };
 
+  rec.onspeechstart = () => {
+    if (dictateState.sessionId !== sessionId || !dictateState.active) return;
+    setDictateUI(true, 'Hearing speech...');
+  };
+
   rec.onresult = (event) => {
     if (dictateState.sessionId !== sessionId || !dictateState.active) return;
-    const ta = document.getElementById('dictate-transcript');
     const interimEl = document.getElementById('dictate-interim');
     let finalChunk = '';
     let interimChunk = '';
-    for (let i = event.resultIndex; i < event.results.length; i++) {
+    const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : 0;
+    for (let i = startIdx; i < event.results.length; i++) {
       const res = event.results[i];
       const transcript = res[0]?.transcript || '';
-      if (res.isFinal) finalChunk += transcript;
-      else interimChunk += transcript;
+      if (res.isFinal) finalChunk += ` ${transcript}`;
+      else interimChunk += ` ${transcript}`;
     }
-    if (finalChunk && ta) {
-      const trimmed = finalChunk.trim();
-      if (trimmed) {
-        const cur = ta.value;
-        const needsSpace = cur.length > 0 && !/\s$/.test(cur);
-        ta.value = `${cur}${needsSpace ? ' ' : ''}${trimmed}`;
-        updateDictateWordCount();
-      }
+    if (finalChunk.trim()) {
+      appendDictateText(finalChunk);
+      dictateState.lastInterim = '';
     }
+    const iText = interimChunk.trim();
+    dictateState.lastInterim = iText;
     if (interimEl) {
-      const iText = interimChunk.trim();
       interimEl.textContent = iText;
       interimEl.hidden = !iText;
     }
@@ -2741,23 +2768,24 @@ function launchDictationSession(sessionId) {
       showToast('Microphone permission denied. Allow microphone access in browser settings.', true);
       return;
     }
-    stopDictation('Stopped');
+    stopDictation(`Error: ${err || 'unknown'}`);
     showToast(`Dictation error: ${err || 'unknown'}`, true);
   };
 
   rec.onend = () => {
     if (dictateState.sessionId !== sessionId) return;
     dictateState.recognition = null;
+    flushDictateInterim();
     if (!dictateState.active) {
       setDictateUI(false, 'Ready');
       return;
     }
-    // Always create a fresh SpeechRecognition instance after pauses (Safari/Chrome bug workaround)
+    // Always create a fresh instance after an utterance ends
     dictateState.restartTimer = setTimeout(() => {
       dictateState.restartTimer = null;
       if (!dictateState.active || dictateState.sessionId !== sessionId) return;
       launchDictationSession(sessionId);
-    }, 200);
+    }, 150);
   };
 
   try {
@@ -2778,11 +2806,18 @@ function startDictation() {
   const langSelect = document.getElementById('dictate-lang');
   dictateState.lang = langSelect ? langSelect.value : 'en-CA';
 
-  teardownDictationRecognition();
+  if (dictateState.active) {
+    stopDictation('Ready');
+    return;
+  }
+  if (dictateState.restartTimer) {
+    clearTimeout(dictateState.restartTimer);
+    dictateState.restartTimer = null;
+  }
   const sessionId = ++dictateState.sessionId;
   dictateState.active = true;
-  setDictateUI(true, 'Listening...');
-  // Call start() synchronously inside the user click gesture (required by Safari/Chrome)
+  setDictateUI(true, 'Starting...');
+  // Call start() synchronously inside the click gesture (required by Safari/Chrome)
   launchDictationSession(sessionId);
 }
 
