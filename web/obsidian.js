@@ -8,6 +8,7 @@
 
   const STORAGE_EXPANDED = 'canopy-vault-expanded';
   const STORAGE_MODE = 'canopy-vault-mode';
+  const STORAGE_ZOOM = 'canopy-vault-zoom';
   const STORAGE_LAST_NOTE = 'canopy-vault-last-note';
   const STORAGE_INSPECTOR = 'canopy-vault-inspector';
 
@@ -32,6 +33,7 @@
     mobileExplorerOpen: false,
     inspectorOpen: loadInspectorPref(),
     mode: loadModePref(), // 'live' | 'source'
+    zoom: loadZoomPref(), // 70..160 percent
 
     activePath: '',
     activeKind: '', // 'note' | 'asset'
@@ -92,6 +94,39 @@
 
   function saveModePref(mode) {
     try { localStorage.setItem(STORAGE_MODE, mode); } catch (_) {}
+  }
+
+  function loadZoomPref() {
+    try {
+      const n = parseInt(localStorage.getItem(STORAGE_ZOOM) || '100', 10);
+      if (Number.isFinite(n) && n >= 70 && n <= 160) return Math.round(n / 10) * 10;
+    } catch (_) {}
+    return 100;
+  }
+
+  function saveZoomPref(pct) {
+    try { localStorage.setItem(STORAGE_ZOOM, String(pct)); } catch (_) {}
+  }
+
+  function applyZoomUI() {
+    const pct = Math.max(70, Math.min(160, Math.round((vState.zoom || 100) / 10) * 10));
+    vState.zoom = pct;
+    const host = $('vault-cm-host');
+    if (host) host.style.setProperty('--vault-zoom', String(pct / 100));
+    const resetBtn = $('vault-zoom-reset');
+    if (resetBtn) resetBtn.textContent = `${pct}%`;
+    const outBtn = $('vault-zoom-out');
+    const inBtn = $('vault-zoom-in');
+    if (outBtn) outBtn.disabled = pct <= 70;
+    if (inBtn) inBtn.disabled = pct >= 160;
+    if (cmView) cmView.requestMeasure();
+  }
+
+  function setZoom(nextPct) {
+    const clamped = Math.max(70, Math.min(160, Math.round(nextPct / 10) * 10));
+    vState.zoom = clamped;
+    saveZoomPref(clamped);
+    applyZoomUI();
   }
 
   function loadInspectorPref() {
@@ -2164,6 +2199,8 @@
     $('vault-asset-view').hidden = !hasAsset;
     $('vault-note-container').hidden = !hasNote;
     $('vault-mode-switch').hidden = !hasNote;
+    const zoomGroup = $('vault-zoom-group');
+    if (zoomGroup) zoomGroup.hidden = !hasNote;
 
     const renBtn = $('vault-btn-rename');
     const delBtn = $('vault-btn-delete');
@@ -2831,6 +2868,12 @@
     for (const modeBtn of document.querySelectorAll('[data-vault-mode]')) {
       modeBtn.addEventListener('click', () => setMode(modeBtn.dataset.vaultMode));
     }
+
+    // Document zoom controls
+    $('vault-zoom-out')?.addEventListener('click', () => setZoom(vState.zoom - 10));
+    $('vault-zoom-in')?.addEventListener('click', () => setZoom(vState.zoom + 10));
+    $('vault-zoom-reset')?.addEventListener('click', () => setZoom(100));
+    applyZoomUI();
 
     // Topbar actions
     $('vault-btn-git-pull')?.addEventListener('click', () => runVaultGitAction('/api/notes/git/pull', 'Pull'));

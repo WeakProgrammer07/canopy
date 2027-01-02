@@ -4101,6 +4101,51 @@ body.is-vault-view .page-main {
   gap: 3px;
 }
 
+.vault-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--subtle);
+}
+
+.vault-zoom-btn,
+.vault-zoom-reset {
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  padding: 3px 6px;
+  min-block-size: 24px;
+  cursor: pointer;
+}
+
+.vault-zoom-btn {
+  min-inline-size: 24px;
+  font-size: 0.86rem;
+}
+
+.vault-zoom-reset {
+  min-inline-size: 40px;
+  color: var(--text);
+}
+
+.vault-zoom-btn:hover,
+.vault-zoom-reset:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.vault-zoom-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 /* Empty & Asset States */
 .vault-empty-state {
   flex: 1;
@@ -4233,6 +4278,7 @@ body.is-vault-view .page-main {
   background: var(--surface);
   color: var(--text);
   font-family: inherit;
+  font-size: calc(0.96rem * var(--vault-zoom, 1));
   outline: none;
 }
 
@@ -4261,7 +4307,7 @@ body.is-vault-view .page-main {
 .vault-cm-host .cm-editor.cm-obs-source .cm-content {
   max-width: 860px;
   font-family: var(--font-mono);
-  font-size: 0.91rem;
+  font-size: calc(0.91rem * var(--vault-zoom, 1));
   line-height: 1.68;
 }
 
@@ -4354,7 +4400,7 @@ body.is-vault-view .page-main {
 }
 
 .cm-obs-h1 {
-  font-size: 1.82rem;
+  font-size: 1.88em;
   padding-top: 0.2em;
   padding-bottom: 0.24em;
   margin-bottom: 0.25em;
@@ -4362,25 +4408,25 @@ body.is-vault-view .page-main {
 }
 
 .cm-obs-h2 {
-  font-size: 1.42rem;
+  font-size: 1.48em;
   padding-top: 0.65em;
   padding-bottom: 0.12em;
 }
 
 .cm-obs-h3 {
-  font-size: 1.18rem;
+  font-size: 1.22em;
   padding-top: 0.5em;
   padding-bottom: 0.08em;
 }
 
 .cm-obs-h4 {
-  font-size: 1.03rem;
+  font-size: 1.07em;
   padding-top: 0.4em;
 }
 
 .cm-obs-h5,
 .cm-obs-h6 {
-  font-size: 0.92rem;
+  font-size: 0.95em;
   color: var(--muted);
   padding-top: 0.3em;
 }
