@@ -1662,7 +1662,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 .Some(bytes) => {
                     let r: http.Response = http.Response.bytes(200u16, move bytes)
                     let r2: http.Response = r.with_content_type(attachment_content_type(name))
-                    let r3: http.Response = r2.with_header("Cache-Control", "private, max-age=300")
+                    let r3: http.Response = r2.with_header("Cache-Control", "private, max-age=86400, stale-while-revalidate=604800")
                     r3.with_header("X-Content-Type-Options", "nosniff")
                 },
                 .None => http.Response.text(404u16, "Attachment not found\n"),
@@ -1765,7 +1765,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
                 .Some((bytes, ctype)) => {
                     let r: http.Response = http.Response.bytes(200u16, move bytes)
                     let r2: http.Response = r.with_content_type(ctype)
-                    let r3: http.Response = r2.with_header("Cache-Control", "private, max-age=300")
+                    let r3: http.Response = r2.with_header("Cache-Control", "private, max-age=86400, stale-while-revalidate=604800")
                     r3.with_header("X-Content-Type-Options", "nosniff")
                 },
                 .None => http.Response.text(404u16, "Vault asset not found\n"),

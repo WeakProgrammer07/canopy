@@ -738,7 +738,7 @@
         this.editPos = editPos;
       }
       eq(other) {
-        return other.inner === this.inner && other.editPos === this.editPos;
+        return other.inner === this.inner;
       }
       toDOM(view) {
         const raw = String(this.inner || '').trim();
@@ -756,7 +756,12 @@
         const jumpToEdit = (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const pos = Math.max(0, Math.min(this.editPos, view.state.doc.length));
+          let pos = this.editPos;
+          try {
+            const domPos = view.posAtDOM(e.currentTarget);
+            if (typeof domPos === 'number' && domPos >= 0) pos = domPos;
+          } catch (_) {}
+          pos = Math.max(0, Math.min(pos, view.state.doc.length));
           view.dispatch({ selection: { anchor: pos } });
           view.focus();
         };
@@ -766,7 +771,8 @@
           fig.className = 'cm-obs-embed-figure vault-embed-figure';
           const img = document.createElement('img');
           img.src = assetUrl;
-          img.loading = 'lazy';
+          img.loading = 'eager';
+          img.decoding = 'async';
           img.className = 'vault-embed-img';
           const dimMatch = /^(\d+)(?:x(\d+))?$/i.exec(sizeOrAlt);
           if (dimMatch) {

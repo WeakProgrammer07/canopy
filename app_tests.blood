@@ -1637,7 +1637,7 @@ test "vault HTTP API: tree, note, save, create, rename with wikilinks, delete, s
             let r_png: http.Response = http.call(http.Method.Get, "/api/vault/asset?name=diagram.png")
             assert r_png.status == 200u16
             assert r_png.header("Content-Type") == .Some("image/png")
-            assert r_png.header("Cache-Control") == .Some("private, max-age=300")
+            assert r_png.header("Cache-Control") == .Some("private, max-age=86400, stale-while-revalidate=604800")
             assert r_png.header("X-Content-Type-Options") == .Some("nosniff")
             assert r_png.body.as_bytes().len() == 8u64
 

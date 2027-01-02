@@ -1285,8 +1285,8 @@ priv fn find_shortest_asset_match(
                 find_shortest_asset_match(root, rel, target_lower, target_is_path, mut best, mut visited, depth + 1u64)
             },
             std.sys.FileKind.File => {
-                let rel_lower: str = std.text.ascii_lower_str(rel)
                 let matched: bool = if target_is_path {
+                    let rel_lower: str = std.text.ascii_lower_str(rel)
                     rel_lower == target_lower || rel_lower.ends_with("/${target_lower}")
                 } else {
                     std.text.ascii_lower_str(name) == target_lower
@@ -1327,7 +1327,44 @@ pub fn load_vault_asset(cfg: AppConfig, raw_name: str) -> Option<(Vec<u8>, str)>
     let exact_st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(exact_full)
     if exact_st is .Ok(st) && st.kind == std.sys.FileKind.File && vault_path_within_root(root, exact_full) {
         resolved_rel = .Some(clean.clone())
-    } else {
+    } else if !clean.contains("/") {
+        // Fast-path common attachment folders (+ 1 subfolder level) before full recursive walk
+        let attach_dirs: Vec<str> = ["Attachments", "attachments", "Daily/attachments", "assets", "Assets", "media", "Media"]
+        for d in 0u64..attach_dirs.len() {
+            if resolved_rel is .Some(_) {
+                break
+            }
+            let dir_rel: str = attach_dirs[d].clone()
+            let direct_rel: str = "${dir_rel}/${clean}"
+            let direct_full: str = std.path.join(root, direct_rel)
+            let direct_st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(direct_full)
+            if direct_st is .Ok(dst) && dst.kind == std.sys.FileKind.File && vault_path_within_root(root, direct_full) {
+                resolved_rel = .Some(direct_rel)
+                break
+            }
+            let dir_full: str = std.path.join(root, dir_rel)
+            let sub_entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir_full) catch {
+                std.sys.IoError { .. } => continue,
+            }
+            for s in 0u64..sub_entries.len() {
+                if sub_entries[s].kind != std.sys.FileKind.Dir {
+                    continue
+                }
+                let sub_name: str = sub_entries[s].name.clone()
+                if vault_skip_dir(sub_name) {
+                    continue
+                }
+                let cand_rel: str = "${dir_rel}/${sub_name}/${clean}"
+                let cand_full: str = std.path.join(root, cand_rel)
+                let cand_st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(cand_full)
+                if cand_st is .Ok(cst) && cst.kind == std.sys.FileKind.File && vault_path_within_root(root, cand_full) {
+                    resolved_rel = .Some(cand_rel)
+                    break
+                }
+            }
+        }
+    }
+    if resolved_rel is .None {
         // 2. Fallback to shortest-path match across the vault
         let target_lower: str = std.text.ascii_lower_str(clean)
         let target_is_path: bool = clean.contains("/")
