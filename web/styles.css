@@ -152,20 +152,20 @@
 
 :root[data-theme="desert"],
 .theme-card[data-preview="desert"] {
-  --bg-light: #fbfaf8;
-  --bg-dark: #1a1817;
-  --sidebar-light: #f4f2ef;
-  --sidebar-dark: #211f1e;
-  --subtle-light: #f6f4f2;
-  --subtle-dark: #252321;
-  --border-light: #e7e4df;
-  --border-dark: #322f2d;
+  --bg-light: #fafaf9;
+  --bg-dark: #181717;
+  --sidebar-light: #f3f2f1;
+  --sidebar-dark: #1f1e1e;
+  --subtle-light: #f5f4f3;
+  --subtle-dark: #232221;
+  --border-light: #e5e4e1;
+  --border-dark: #302f2e;
   --accent-light: #8a543c;
   --accent-dark: #cc9378;
   --accent-hover-light: #734430;
   --accent-hover-dark: #dba68d;
-  --accent-soft-light: #f3ede9;
-  --accent-soft-dark: #2b231f;
+  --accent-soft-light: #f2eeeb;
+  --accent-soft-dark: #272220;
   --accent-on-light: #fcfaf8;
   --accent-on-dark: #1b110d;
 }
@@ -192,20 +192,20 @@
 
 :root[data-theme="meadow"],
 .theme-card[data-preview="meadow"] {
-  --bg-light: #fafaf7;
-  --bg-dark: #181816;
-  --sidebar-light: #f3f3ef;
-  --sidebar-dark: #1f1f1d;
-  --subtle-light: #f5f5f1;
-  --subtle-dark: #232320;
-  --border-light: #e5e5df;
-  --border-dark: #30302c;
+  --bg-light: #fafaf9;
+  --bg-dark: #181817;
+  --sidebar-light: #f3f3f1;
+  --sidebar-dark: #1f1f1e;
+  --subtle-light: #f5f5f3;
+  --subtle-dark: #232321;
+  --border-light: #e5e5e2;
+  --border-dark: #2f2f2d;
   --accent-light: #5a6536;
   --accent-dark: #a1ac74;
   --accent-hover-light: #49532a;
   --accent-hover-dark: #b2bc89;
-  --accent-soft-light: #eef0e7;
-  --accent-soft-dark: #26281f;
+  --accent-soft-light: #eef0ea;
+  --accent-soft-dark: #25261f;
   --accent-on-light: #fafaf6;
   --accent-on-dark: #14160d;
 }
@@ -232,40 +232,40 @@
 
 :root[data-theme="cedar"],
 .theme-card[data-preview="cedar"] {
-  --bg-light: #fbfaf8;
-  --bg-dark: #1a1816;
-  --sidebar-light: #f4f2ee;
-  --sidebar-dark: #211f1d;
-  --subtle-light: #f6f4f0;
-  --subtle-dark: #252220;
-  --border-light: #e7e3dd;
-  --border-dark: #322f2b;
+  --bg-light: #fafaf9;
+  --bg-dark: #181817;
+  --sidebar-light: #f3f2f0;
+  --sidebar-dark: #1f1e1d;
+  --subtle-light: #f5f4f2;
+  --subtle-dark: #232221;
+  --border-light: #e5e4e1;
+  --border-dark: #302f2d;
   --accent-light: #7d5a3b;
   --accent-dark: #cca37d;
   --accent-hover-light: #67492f;
   --accent-hover-dark: #dab693;
-  --accent-soft-light: #f2ede7;
-  --accent-soft-dark: #2a241e;
+  --accent-soft-light: #f1eeea;
+  --accent-soft-dark: #26231f;
   --accent-on-light: #fcfaf8;
   --accent-on-dark: #1a120b;
 }
 
 :root[data-theme="maple"],
 .theme-card[data-preview="maple"] {
-  --bg-light: #fbf9f9;
-  --bg-dark: #1a1717;
-  --sidebar-light: #f4f1f0;
-  --sidebar-dark: #211e1e;
-  --subtle-light: #f6f3f3;
-  --subtle-dark: #252121;
-  --border-light: #e7e2e1;
-  --border-dark: #332e2e;
+  --bg-light: #faf9f9;
+  --bg-dark: #191717;
+  --sidebar-light: #f3f2f1;
+  --sidebar-dark: #1f1e1e;
+  --subtle-light: #f5f4f3;
+  --subtle-dark: #232121;
+  --border-light: #e5e3e2;
+  --border-dark: #302e2e;
   --accent-light: #8b473e;
   --accent-dark: #d48c82;
   --accent-hover-light: #743931;
   --accent-hover-dark: #e09f96;
-  --accent-soft-light: #f4ecea;
-  --accent-soft-dark: #2c2120;
+  --accent-soft-light: #f2edec;
+  --accent-soft-dark: #282120;
   --accent-on-light: #fcf9f9;
   --accent-on-dark: #1c0f0d;
 }
@@ -312,20 +312,20 @@
 
 :root[data-theme="orchard"],
 .theme-card[data-preview="orchard"] {
-  --bg-light: #fbfaf7;
-  --bg-dark: #191815;
-  --sidebar-light: #f4f2ec;
-  --sidebar-dark: #201f1c;
-  --subtle-light: #f6f4ef;
-  --subtle-dark: #24231f;
-  --border-light: #e7e4da;
-  --border-dark: #312f2a;
+  --bg-light: #fafaf8;
+  --bg-dark: #181816;
+  --sidebar-light: #f3f2ef;
+  --sidebar-dark: #1f1e1d;
+  --subtle-light: #f5f4f1;
+  --subtle-dark: #232220;
+  --border-light: #e5e4df;
+  --border-dark: #302f2c;
   --accent-light: #7d6330;
   --accent-dark: #c9ac70;
   --accent-hover-light: #675125;
   --accent-hover-dark: #d7be88;
-  --accent-soft-light: #f3efe6;
-  --accent-soft-dark: #2a261d;
+  --accent-soft-light: #f1efe9;
+  --accent-soft-dark: #26231d;
   --accent-on-light: #fcfbf7;
   --accent-on-dark: #191409;
 }
