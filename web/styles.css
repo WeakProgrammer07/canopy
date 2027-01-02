@@ -2835,6 +2835,74 @@ dialog.modal::backdrop {
   font-weight: 600;
 }
 
+.settings-modal-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding-bottom: 0;
+}
+
+.settings-modal-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settings-tablist {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.settings-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 6px 12px 10px;
+  min-block-size: 34px;
+  font-size: 0.87rem;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.settings-tab:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.settings-tab.is-active {
+  color: var(--text);
+}
+
+.settings-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
+.settings-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.settings-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.settings-tabpanel[hidden] {
+  display: none;
+}
+
 .modal-form {
   padding: 16px 18px 18px;
   display: flex;

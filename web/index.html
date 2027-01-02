@@ -1055,14 +1055,21 @@
 
   <!-- Settings & Git Sync Modal -->
   <dialog id="settings-dialog" class="modal modal-wide" closedby="any" aria-labelledby="settings-dialog-title">
-    <div class="modal-head">
-      <h1 id="settings-dialog-title">Settings</h1>
-      <button type="button" class="icon-btn" data-close-dialog="settings-dialog" aria-label="Close">
-        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      </button>
+    <div class="modal-head settings-modal-head">
+      <div class="settings-modal-title-row">
+        <h1 id="settings-dialog-title">Settings</h1>
+        <button type="button" class="icon-btn" data-close-dialog="settings-dialog" aria-label="Close">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="settings-tablist" role="tablist" aria-label="Settings sections">
+        <button type="button" role="tab" class="settings-tab is-active" id="tab-settings-general" aria-selected="true" aria-controls="panel-settings-general" data-settings-tab="general">General</button>
+        <button type="button" role="tab" class="settings-tab" id="tab-settings-themes" aria-selected="false" aria-controls="panel-settings-themes" data-settings-tab="themes" tabindex="-1">Themes</button>
+      </div>
     </div>
 
     <div class="settings-stack">
+      <div class="settings-tabpanel" id="panel-settings-themes" role="tabpanel" aria-labelledby="tab-settings-themes" hidden>
       <fieldset class="settings-box">
         <legend>Appearance</legend>
 
@@ -1752,7 +1759,9 @@
           </div>
         </div>
       </fieldset>
+      </div>
 
+      <div class="settings-tabpanel" id="panel-settings-general" role="tabpanel" aria-labelledby="tab-settings-general">
       <form id="settings-form" class="modal-form">
         <fieldset class="settings-box">
           <legend>Git repository &amp; Obsidian vault</legend>
@@ -1937,6 +1946,7 @@
           </div>
         </div>
       </section>
+      </div>
     </div>
   </dialog>
 

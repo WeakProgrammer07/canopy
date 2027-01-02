@@ -2491,8 +2491,28 @@ function populateSettingsModal() {
   updateThemeControlsUI();
 }
 
-function openSettingsDialog() {
+function setSettingsTab(tab) {
+  const target = tab === 'themes' ? 'themes' : 'general';
+  const tabs = document.querySelectorAll('[data-settings-tab]');
+  for (const btn of tabs) {
+    const active = btn.dataset.settingsTab === target;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  }
+  const generalPanel = document.getElementById('panel-settings-general');
+  const themesPanel = document.getElementById('panel-settings-themes');
+  if (generalPanel) generalPanel.hidden = target !== 'general';
+  if (themesPanel) themesPanel.hidden = target !== 'themes';
+  const dialog = document.getElementById('settings-dialog');
+  if (dialog) dialog.scrollTop = 0;
+}
+
+function openSettingsDialog(initialTab) {
   populateSettingsModal();
+  if (initialTab === 'themes' || initialTab === 'general') {
+    setSettingsTab(initialTab);
+  }
   document.getElementById('settings-dialog').showModal();
 }
 
@@ -3562,7 +3582,24 @@ function bindEvents() {
   document.getElementById('btn-new-list')?.addEventListener('click', () => openListDialog(null));
   document.getElementById('btn-lists-new')?.addEventListener('click', () => openListDialog(null));
   document.getElementById('btn-back-to-lists')?.addEventListener('click', () => setActiveView('lists'));
-  document.getElementById('btn-open-settings').addEventListener('click', openSettingsDialog);
+  document.getElementById('btn-open-settings').addEventListener('click', () => openSettingsDialog());
+  const settingsTabButtons = Array.from(document.querySelectorAll('[data-settings-tab]'));
+  for (const btn of settingsTabButtons) {
+    btn.addEventListener('click', () => setSettingsTab(btn.dataset.settingsTab));
+    btn.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      const idx = settingsTabButtons.indexOf(btn);
+      let nextIdx = idx;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % settingsTabButtons.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + settingsTabButtons.length) % settingsTabButtons.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = settingsTabButtons.length - 1;
+      const next = settingsTabButtons[nextIdx];
+      setSettingsTab(next.dataset.settingsTab);
+      next.focus();
+    });
+  }
   document.getElementById('mini-timer-pill').addEventListener('click', () => setActiveView('timer'));
 
   document.getElementById('global-search').addEventListener('input', (e) => {
