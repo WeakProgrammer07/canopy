@@ -638,57 +638,6 @@ function renderSidebarAndNav() {
   for (const btn of document.querySelectorAll('.tabbar-btn[data-nav]')) {
     btn.classList.toggle('is-active', btn.dataset.nav === navMatch);
   }
-
-  const ul = document.getElementById('sidebar-lists');
-  if (!ul) return;
-  ul.innerHTML = '';
-  if (state.snapshot.lists.length === 0) {
-    const li = document.createElement('li');
-    li.className = 'sidebar-empty-hint';
-    li.textContent = 'Click + to create a list';
-    ul.appendChild(li);
-    return;
-  }
-
-  for (const list of state.snapshot.lists) {
-    const li = document.createElement('li');
-    li.className = 'sidebar-list-row';
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    const navKey = `list:${list.id}`;
-    btn.className = `nav-item${state.activeView === navKey ? ' is-active' : ''}`;
-
-    const dot = document.createElement('span');
-    dot.className = 'list-dot';
-    dot.style.background = list.color || '#5c7461';
-    dot.setAttribute('aria-hidden', 'true');
-
-    const label = document.createElement('span');
-    label.className = 'nav-label';
-    label.textContent = list.name;
-
-    const meta = document.createElement('span');
-    meta.className = 'nav-meta';
-    const openCount = (list.items || []).filter((it) => !it.done).length;
-    meta.textContent = openCount > 0 ? String(openCount) : '';
-
-    btn.append(dot, label, meta);
-    btn.addEventListener('click', () => setActiveView(navKey));
-
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'icon-btn sidebar-list-del';
-    delBtn.setAttribute('aria-label', `Delete list ${list.name}`);
-    delBtn.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-    delBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      confirmDeleteList(list);
-    });
-
-    li.append(btn, delBtn);
-    ul.appendChild(li);
-  }
 }
 
 function renderDrawerContents() {
@@ -3611,7 +3560,6 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('btn-new-list')?.addEventListener('click', () => openListDialog(null));
   document.getElementById('btn-lists-new')?.addEventListener('click', () => openListDialog(null));
   document.getElementById('btn-back-to-lists')?.addEventListener('click', () => setActiveView('lists'));
   document.getElementById('btn-open-settings').addEventListener('click', () => openSettingsDialog());

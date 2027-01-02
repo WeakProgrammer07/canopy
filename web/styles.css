@@ -3547,11 +3547,12 @@ dialog.modal::backdrop {
 .Drawer-sheet {
   display: flex;
   flex-direction: column;
-  height: 100svh;
+  height: 100dvh;
   background: var(--sidebar);
   color: var(--text);
   border-inline-end: 1px solid var(--border);
   overflow-y: auto;
+  overscroll-behavior: contain;
   scroll-snap-align: start;
   scrollbar-width: none;
   padding: 12px 10px calc(16px + env(safe-area-inset-bottom));
@@ -3658,11 +3659,17 @@ dialog.modal::backdrop {
 
 @media (max-width: 640px) {
   .page-topbar {
-    padding: 8px 14px;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .topbar-right {
+    gap: 6px;
+    min-width: 0;
   }
 
   .search-box input {
-    width: 132px;
+    width: clamp(88px, 27vw, 132px);
   }
 
   .page-main {
@@ -3701,7 +3708,7 @@ dialog.modal::backdrop {
 
   .mobile-tabbar {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     position: fixed;
     bottom: 0;
     inset-inline: 0;
@@ -3723,7 +3730,7 @@ dialog.modal::backdrop {
     border: none;
     background: transparent;
     color: var(--muted);
-    font-size: 0.67rem;
+    font-size: 0.62rem;
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
