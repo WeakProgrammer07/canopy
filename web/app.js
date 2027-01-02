@@ -696,105 +696,137 @@ function renderDrawerContents() {
   if (!state.snapshot) return;
   body.innerHTML = '';
 
-  const primaryNav = document.createElement('ul');
-  primaryNav.className = 'nav-list';
-  primaryNav.setAttribute('role', 'list');
   const activeCount = allTasks().filter((t) => !t.done).length;
-  const primaryItems = [
-    { key: 'calendar', label: 'Calendar' },
-    { key: 'weekly', label: 'Weekly' },
-    { key: 'tasks', label: 'Tasks', count: activeCount },
-    { key: 'notes', label: 'Notes' },
-    { key: 'vault', label: 'Vault' },
-    { key: 'timer', label: 'Timer' },
+  const nLists = (state.snapshot.lists || []).length;
+  const timerMeta = state.pomo.running ? formatClock(state.pomo.remainingSec) : '';
+  const navMatch = state.activeView.startsWith('list:') ? 'lists' : state.activeView;
+
+  const groups = [
+    {
+      label: 'Schedule',
+      items: [
+        {
+          key: 'calendar',
+          label: 'Calendar',
+          svg: '<svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 3v3M16 3v3M3.5 9.5h17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+        },
+        {
+          key: 'weekly',
+          label: 'Weekly',
+          svg: '<svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 9.5h17M9 9.5v11M15 9.5v11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+        },
+      ],
+    },
+    {
+      label: 'Focus',
+      items: [
+        {
+          key: 'tasks',
+          label: 'Tasks',
+          meta: activeCount > 0 ? String(activeCount) : '',
+          svg: '<svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        },
+        {
+          key: 'lists',
+          label: 'Lists',
+          meta: nLists > 0 ? String(nLists) : '',
+          svg: '<svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+        },
+        {
+          key: 'timer',
+          label: 'Timer',
+          meta: timerMeta,
+          svg: '<svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.2V13l2.6 1.6M9.5 3.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+        },
+      ],
+    },
+    {
+      label: 'Writing',
+      items: [
+        {
+          key: 'notes',
+          label: 'Notes',
+          svg: '<svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M6.5 4.5h8l3.5 3.5v11.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19.5v-13.5A1.5 1.5 0 0 1 6.5 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14.5 4.5v3.5H18M8.5 12h7M8.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+        },
+        {
+          key: 'vault',
+          label: 'Vault',
+          svg: '<svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M4.5 6.5A2 2 0 0 1 6.5 4.5h4l2 2h5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.5 12.5h5M9.5 15.5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+        },
+      ],
+    },
   ];
-  for (const item of primaryItems) {
-    const li = document.createElement('li');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `nav-item${state.activeView === item.key ? ' is-active' : ''}`;
-    btn.innerHTML = `<span class="nav-label">${escapeHtml(item.label)}</span>${item.count ? `<span class="nav-meta">${item.count}</span>` : ''}`;
-    btn.addEventListener('click', () => setActiveView(item.key));
-    li.appendChild(btn);
-    primaryNav.appendChild(li);
-  }
-  body.appendChild(primaryNav);
 
-  const div = document.createElement('div');
-  div.className = 'sidebar-divider';
-  body.appendChild(div);
+  const nav = document.createElement('nav');
+  nav.className = 'nav-group';
+  nav.setAttribute('aria-label', 'Primary');
 
-  const head = document.createElement('div');
-  head.className = 'lists-section-head';
-  const heading = document.createElement('span');
-  heading.className = 'sidebar-heading';
-  heading.textContent = 'Lists';
-  const addBtn = document.createElement('button');
-  addBtn.type = 'button';
-  addBtn.className = 'quiet-btn';
-  addBtn.textContent = 'New list';
-  addBtn.addEventListener('click', () => {
-    closeMobileDrawer();
-    openListDialog(null);
-  });
-  head.append(heading, addBtn);
-  body.appendChild(head);
+  for (const group of groups) {
+    const groupLabel = document.createElement('div');
+    groupLabel.className = 'sidebar-group-label';
+    groupLabel.textContent = group.label;
+    nav.appendChild(groupLabel);
 
-  const listUl = document.createElement('ul');
-  listUl.className = 'nav-list';
-  listUl.setAttribute('role', 'list');
-  if (state.snapshot.lists.length === 0) {
-    const li = document.createElement('li');
-    li.className = 'sidebar-empty-hint';
-    li.textContent = 'No custom lists yet.';
-    listUl.appendChild(li);
-  } else {
-    for (const list of state.snapshot.lists) {
+    const ul = document.createElement('ul');
+    ul.className = 'nav-list';
+    ul.setAttribute('role', 'list');
+    for (const item of group.items) {
       const li = document.createElement('li');
       const btn = document.createElement('button');
       btn.type = 'button';
-      const key = `list:${list.id}`;
-      btn.className = `nav-item${state.activeView === key ? ' is-active' : ''}`;
-      const openCount = (list.items || []).filter((it) => !it.done).length;
-      btn.innerHTML = `<span class="list-dot" style="background:${escapeHtml(list.color || '#5c7461')}"></span><span class="nav-label">${escapeHtml(list.name)}</span><span class="nav-meta">${openCount || ''}</span>`;
-      btn.addEventListener('click', () => setActiveView(key));
+      btn.className = `nav-item${navMatch === item.key ? ' is-active' : ''}`;
+      btn.innerHTML = `${item.svg}<span class="nav-label">${escapeHtml(item.label)}</span>${item.meta ? `<span class="nav-meta">${escapeHtml(item.meta)}</span>` : ''}`;
+      btn.addEventListener('click', () => setActiveView(item.key));
       li.appendChild(btn);
-      listUl.appendChild(li);
+      ul.appendChild(li);
     }
+    nav.appendChild(ul);
   }
-  body.appendChild(listUl);
+  body.appendChild(nav);
 
   const footer = document.createElement('div');
   footer.className = 'sidebar-footer';
   const gs = state.snapshot.git_status;
+
+  const syncCard = document.createElement('div');
+  syncCard.className = 'sync-card';
+
   const syncRow = document.createElement('div');
   syncRow.className = 'sync-row';
-  syncRow.innerHTML = `<div class="sync-info"><span class="sync-dot ${gs.dirty_count > 0 ? 'is-dirty' : ''}"></span><span class="sync-branch">${escapeHtml(gs.branch || 'main')}</span><span class="sync-state">${gs.dirty_count > 0 ? `${gs.dirty_count} changed` : 'Synced'}</span></div>`;
-  const syncBtn = document.createElement('button');
-  syncBtn.type = 'button';
-  syncBtn.className = 'quiet-btn';
-  syncBtn.textContent = state.syncing ? 'Syncing...' : 'Sync';
-  syncBtn.addEventListener('click', () => runGitAction('/api/git/sync', 'Sync'));
-  syncRow.appendChild(syncBtn);
+  syncRow.innerHTML = `<div class="sync-info"><span class="sync-dot ${gs.dirty_count > 0 ? 'is-dirty' : ''}" aria-hidden="true"></span><span class="sync-branch">${escapeHtml(gs.branch || 'main')}</span><span class="sync-state">${gs.dirty_count > 0 ? `${gs.dirty_count} changed` : 'Synced'}</span></div>`;
 
-  const links = document.createElement('div');
-  links.className = 'footer-links';
+  const syncSub = document.createElement('div');
+  syncSub.className = 'sync-sub';
+  syncSub.textContent = document.getElementById('git-sub-label')?.textContent || 'Local vault';
+
+  const syncActions = document.createElement('div');
+  syncActions.className = 'sync-actions';
+
   const pullBtn = document.createElement('button');
   pullBtn.type = 'button';
-  pullBtn.className = 'footer-link-btn';
-  pullBtn.textContent = 'Pull';
+  pullBtn.className = 'footer-link-btn sync-action-btn';
+  pullBtn.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13"><path d="M12 4v12m0 0l-4-4m4 4l4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Pull</span>';
   pullBtn.addEventListener('click', () => runGitAction('/api/git/pull', 'Pull'));
+
+  const syncBtn = document.createElement('button');
+  syncBtn.type = 'button';
+  syncBtn.className = 'footer-link-btn sync-action-btn is-primary';
+  syncBtn.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8m0-4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16m0 4v-4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>${state.syncing ? 'Syncing...' : 'Sync'}</span>`;
+  syncBtn.addEventListener('click', () => runGitAction('/api/git/sync', 'Sync'));
+
+  syncActions.append(pullBtn, syncBtn);
+  syncCard.append(syncRow, syncSub, syncActions);
+
   const settingsBtn = document.createElement('button');
   settingsBtn.type = 'button';
-  settingsBtn.className = 'footer-link-btn';
-  settingsBtn.textContent = 'Settings';
+  settingsBtn.className = 'footer-link-btn sidebar-settings-btn';
+  settingsBtn.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><span>Settings</span>';
   settingsBtn.addEventListener('click', () => {
     closeMobileDrawer();
     openSettingsDialog();
   });
-  links.append(pullBtn, settingsBtn);
 
-  footer.append(syncRow, links);
+  footer.append(syncCard, settingsBtn);
   body.appendChild(footer);
 }
 
