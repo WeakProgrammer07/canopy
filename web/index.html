@@ -18,7 +18,7 @@
   <title>Calendar — Canopy</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=30">
+  <link rel="stylesheet" href="/styles.css?v=29">
 </head>
 <body>
   <a href="#page-main" class="skip-link visually-hidden">Skip to content</a>
@@ -468,7 +468,6 @@
                   <button type="button" role="tab" id="tab-note-write" class="notes-tab" aria-selected="true" data-note-tab="write">Write</button>
                   <button type="button" role="tab" id="tab-note-preview" class="notes-tab" aria-selected="false" data-note-tab="preview">Preview</button>
                   <button type="button" role="tab" id="tab-note-handwrite" class="notes-tab" aria-selected="false" data-note-tab="handwrite">Handwrite</button>
-                  <button type="button" role="tab" id="tab-note-dictate" class="notes-tab" aria-selected="false" data-note-tab="dictate">Dictate</button>
                 </div>
                 <div class="notes-toolbar-actions">
                   <span class="notes-save-status" id="notes-save-status">Saved</span>
@@ -547,42 +546,6 @@
                       <button type="button" class="btn btn-secondary btn-sm" id="btn-hw-save-sketch" title="Save current page as PNG in attachments and embed in daily note">Save sketch</button>
                       <button type="button" class="btn btn-primary btn-sm" id="btn-hw-convert">Convert to Markdown</button>
                     </div>
-                  </div>
-                </div>
-              </div>
-
-              <div role="tabpanel" id="panel-note-dictate" aria-labelledby="tab-note-dictate" hidden="until-found">
-                <div class="note-panel-inner dictate-panel">
-                  <div class="dictate-bar">
-                    <div class="dictate-controls">
-                      <button type="button" class="btn btn-primary btn-sm dictate-toggle-btn" id="btn-dictate-toggle">Start recording</button>
-                      <span class="dictate-status" id="dictate-status" role="status" aria-live="polite">
-                        <span class="dictate-dot" aria-hidden="true"></span>
-                        <span id="dictate-status-text">Ready</span>
-                      </span>
-                    </div>
-                    <div class="dictate-meta">
-                      <label for="dictate-lang" class="visually-hidden">Dictation language</label>
-                      <select id="dictate-lang" class="quiet-input dictate-lang-select">
-                        <option value="en-CA">English (CA)</option>
-                        <option value="en-US">English (US)</option>
-                        <option value="en-GB">English (UK)</option>
-                        <option value="fr-CA">French (CA)</option>
-                      </select>
-                      <span class="dictate-word-count" id="dictate-word-count">0 words</span>
-                    </div>
-                  </div>
-
-                  <label for="dictate-transcript" class="visually-hidden">Dictated text</label>
-                  <textarea id="dictate-transcript" class="note-editor dictate-editor" placeholder="Press Start recording and speak. Finalized phrases appear here so you can edit them before inserting into your note."></textarea>
-                  <div class="dictate-interim" id="dictate-interim" aria-live="polite" hidden></div>
-
-                  <div class="dictate-footer">
-                    <div class="dictate-footer-left">
-                      <button type="button" class="quiet-btn" id="btn-dictate-clear">Clear</button>
-                      <button type="button" class="quiet-btn" id="btn-dictate-copy">Copy</button>
-                    </div>
-                    <button type="button" class="btn btn-primary btn-sm" id="btn-dictate-insert">Insert into note</button>
                   </div>
                 </div>
               </div>
@@ -2083,6 +2046,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app.js?v=33"></script>
+  <script type="module" src="/app.js?v=29"></script>
 </body>
 </html>
