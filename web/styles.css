@@ -230,6 +230,126 @@
   --accent-on-dark: #181218;
 }
 
+:root[data-theme="cedar"],
+.theme-card[data-preview="cedar"] {
+  --bg-light: #fbfaf8;
+  --bg-dark: #1a1816;
+  --sidebar-light: #f4f2ee;
+  --sidebar-dark: #211f1d;
+  --subtle-light: #f6f4f0;
+  --subtle-dark: #252220;
+  --border-light: #e7e3dd;
+  --border-dark: #322f2b;
+  --accent-light: #7d5a3b;
+  --accent-dark: #cca37d;
+  --accent-hover-light: #67492f;
+  --accent-hover-dark: #dab693;
+  --accent-soft-light: #f2ede7;
+  --accent-soft-dark: #2a241e;
+  --accent-on-light: #fcfaf8;
+  --accent-on-dark: #1a120b;
+}
+
+:root[data-theme="maple"],
+.theme-card[data-preview="maple"] {
+  --bg-light: #fbf9f9;
+  --bg-dark: #1a1717;
+  --sidebar-light: #f4f1f0;
+  --sidebar-dark: #211e1e;
+  --subtle-light: #f6f3f3;
+  --subtle-dark: #252121;
+  --border-light: #e7e2e1;
+  --border-dark: #332e2e;
+  --accent-light: #8b473e;
+  --accent-dark: #d48c82;
+  --accent-hover-light: #743931;
+  --accent-hover-dark: #e09f96;
+  --accent-soft-light: #f4ecea;
+  --accent-soft-dark: #2c2120;
+  --accent-on-light: #fcf9f9;
+  --accent-on-dark: #1c0f0d;
+}
+
+:root[data-theme="glacier"],
+.theme-card[data-preview="glacier"] {
+  --bg-light: #f8fafb;
+  --bg-dark: #17191b;
+  --sidebar-light: #f0f3f5;
+  --sidebar-dark: #1d2023;
+  --subtle-light: #f3f6f8;
+  --subtle-dark: #212428;
+  --border-light: #e1e5e9;
+  --border-dark: #2d3236;
+  --accent-light: #3a6182;
+  --accent-dark: #82b0d6;
+  --accent-hover-light: #2d4e6a;
+  --accent-hover-dark: #98c0e2;
+  --accent-soft-light: #e9eff4;
+  --accent-soft-dark: #1e2730;
+  --accent-on-light: #f7fafc;
+  --accent-on-dark: #0e161d;
+}
+
+:root[data-theme="lichen"],
+.theme-card[data-preview="lichen"] {
+  --bg-light: #f8faf9;
+  --bg-dark: #171a19;
+  --sidebar-light: #f0f4f2;
+  --sidebar-dark: #1e2120;
+  --subtle-light: #f3f6f4;
+  --subtle-dark: #222624;
+  --border-light: #e1e6e4;
+  --border-dark: #2d3230;
+  --accent-light: #3f695b;
+  --accent-dark: #7fb2a1;
+  --accent-hover-light: #315449;
+  --accent-hover-dark: #94c3b3;
+  --accent-soft-light: #e8f0ed;
+  --accent-soft-dark: #1f2926;
+  --accent-on-light: #f7faf9;
+  --accent-on-dark: #0f1815;
+}
+
+:root[data-theme="orchard"],
+.theme-card[data-preview="orchard"] {
+  --bg-light: #fbfaf7;
+  --bg-dark: #191815;
+  --sidebar-light: #f4f2ec;
+  --sidebar-dark: #201f1c;
+  --subtle-light: #f6f4ef;
+  --subtle-dark: #24231f;
+  --border-light: #e7e4da;
+  --border-dark: #312f2a;
+  --accent-light: #7d6330;
+  --accent-dark: #c9ac70;
+  --accent-hover-light: #675125;
+  --accent-hover-dark: #d7be88;
+  --accent-soft-light: #f3efe6;
+  --accent-soft-dark: #2a261d;
+  --accent-on-light: #fcfbf7;
+  --accent-on-dark: #191409;
+}
+
+:root[data-theme="driftwood"],
+.theme-card[data-preview="driftwood"] {
+  --bg-light: #fafaf9;
+  --bg-dark: #181818;
+  --sidebar-light: #f2f2f1;
+  --sidebar-dark: #1f1f1e;
+  --subtle-light: #f5f5f4;
+  --subtle-dark: #232322;
+  --border-light: #e4e4e2;
+  --border-dark: #30302f;
+  --accent-light: #5c5852;
+  --accent-dark: #aaa49b;
+  --accent-hover-light: #494641;
+  --accent-hover-dark: #bcb7af;
+  --accent-soft-light: #eeedea;
+  --accent-soft-dark: #272624;
+  --accent-on-light: #fafaf9;
+  --accent-on-dark: #161514;
+}
+
 /* Explicit Forest preview card tokens so Forest always previews as Forest
    regardless of which theme is currently active on :root */
 .theme-card[data-preview="forest"] {
