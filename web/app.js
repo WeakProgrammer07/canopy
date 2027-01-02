@@ -27,17 +27,17 @@ import {
   saveCachedState,
   loadStylesheetOnce,
   loadScriptOnce,
-} from './js/api.js?v=36';
+} from './js/api.js?v=38';
 
 import {
   getOfflineQueueCount,
   flushOfflineQueue,
-} from './js/offline.js?v=37';
+} from './js/offline.js?v=38';
 
 import {
   setupWhisperDictation,
   cancelWhisperDictation,
-} from './js/dictate.js?v=37';
+} from './js/dictate.js?v=38';
 
 // =========================================================================
 // State
@@ -417,11 +417,11 @@ function ensureVaultAssetsLoaded() {
   if (window.CanopyVault) return Promise.resolve();
   if (vaultAssetsPromise) return vaultAssetsPromise;
   loadStylesheetOnce('/vendor/katex/katex.min.css');
-  loadStylesheetOnce('/vault.css?v=35');
+  loadStylesheetOnce('/vault.css?v=38');
   vaultAssetsPromise = (async () => {
     await loadScriptOnce('/vendor/katex/katex.min.js');
     await loadScriptOnce('/vendor/cm6/cm6.bundle.js');
-    await loadScriptOnce('/obsidian.js?v=35');
+    await loadScriptOnce('/obsidian.js?v=38');
   })().catch((err) => {
     vaultAssetsPromise = null;
     console.warn('Could not load Vault assets:', err);
@@ -434,7 +434,7 @@ function ensureThemeCardsRendered() {
   const container = document.getElementById('palette-selector');
   if (!container || container.dataset.rendered === '1') return Promise.resolve();
   if (themeCardsPromise) return themeCardsPromise;
-  themeCardsPromise = import('./themes.js?v=35')
+  themeCardsPromise = import('./themes.js?v=38')
     .then(({ renderThemeCards }) => {
       renderThemeCards(container, getStoredPalette(), (id) => applyPalette(id));
       updateThemeControlsUI();

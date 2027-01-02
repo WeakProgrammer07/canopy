@@ -204,8 +204,67 @@ pub fn transcribe_audio_with_whisper(req: DictationRequest) -> DictationResponse
         },
     }
 
-    // 2. Run local whisper.cpp transcription (no timestamps, clean text on stdout)
+    // 2. Fast path: POST WAV to persistent whisper-server (model kept warm in RAM on 127.0.0.1:8082)
     let lang: str = if req.language.trim().is_empty() { "en" } else { req.language.trim() }
+    let scmd: std.sys.Command = std.sys.command("curl")
+    std.sys.arg(mut scmd, "-sS")
+    std.sys.arg(mut scmd, "--connect-timeout")
+    std.sys.arg(mut scmd, "1")
+    std.sys.arg(mut scmd, "--max-time")
+    std.sys.arg(mut scmd, "60")
+    std.sys.arg(mut scmd, "-w")
+    std.sys.arg(mut scmd, "\n%{http_code}")
+    std.sys.arg(mut scmd, "-F")
+    std.sys.arg(mut scmd, "file=@${wav_path}")
+    std.sys.arg(mut scmd, "-F")
+    std.sys.arg(mut scmd, "response_format=text")
+    std.sys.arg(mut scmd, "-F")
+    std.sys.arg(mut scmd, "temperature=0.0")
+    std.sys.arg(mut scmd, "-F")
+    std.sys.arg(mut scmd, "language=${lang}")
+    std.sys.arg(mut scmd, "http://127.0.0.1:8082/inference")
+    std.sys.timeout(mut scmd, 65_000_000_000u64)
+
+    let sres: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(scmd)
+    match sres {
+        .Ok(sout) => {
+            let exit_ok: bool = match sout.status {
+                std.sys.Exit.Code { code } => code == 0u8,
+                _ => false,
+            }
+            if exit_ok && !sout.timed_out {
+                let raw_resp: str = std.text.from_utf8_lossy(sout.stdout)
+                let lines_r: Vec<str> = raw_resp.split("\n")
+                if !lines_r.is_empty() {
+                    let code_str: str = lines_r[lines_r.len() - 1u64].trim()
+                    if code_str == "200" {
+                        let body_lines: Vec<str> = []
+                        for li in 0u64..(lines_r.len() - 1u64) {
+                            body_lines.push(lines_r[li].clone())
+                        }
+                        let joined: str = ""
+                        for li in 0u64..body_lines.len() {
+                            if li > 0u64 {
+                                joined = "${joined}\n${body_lines[li]}"
+                            } else {
+                                joined = body_lines[li].clone()
+                            }
+                        }
+                        return DictationResponse {
+                            ok: true,
+                            text: clean_whisper_stdout(joined),
+                            engine: "whisper-server",
+                            model: "base.en",
+                            error: "",
+                        }
+                    }
+                }
+            }
+        },
+        .Err(_) => {},
+    }
+
+    // 3. Fallback: run local whisper-cli if whisper-server is unreachable
     let wcmd: std.sys.Command = std.sys.command(whisper_bin)
     std.sys.arg(mut wcmd, "-m")
     std.sys.arg(mut wcmd, model_path)

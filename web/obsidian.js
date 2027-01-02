@@ -240,6 +240,25 @@
     return idx > 0 ? b.slice(idx + 1).toLowerCase() : '';
   }
 
+  const THUMB_WIDTH_BUCKETS = [320, 640, 960, 1280];
+
+  function pickThumbWidth(displayWidthPx) {
+    if (!(displayWidthPx > 0)) return 960;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const target = Math.ceil(displayWidthPx * dpr);
+    if (target > 1280) return 0;
+    for (const bucket of THUMB_WIDTH_BUCKETS) {
+      if (target <= bucket) return bucket;
+    }
+    return 0;
+  }
+
+  function buildVaultAssetThumbUrl(cleanTarget, displayWidthPx) {
+    const fullUrl = `/api/vault/asset?name=${encodeURIComponent(cleanTarget)}`;
+    const bucket = pickThumbWidth(displayWidthPx);
+    return bucket ? `${fullUrl}&w=${bucket}` : fullUrl;
+  }
+
   function expandAncestors(relPath) {
     const parts = String(relPath || '').split('/');
     let acc = '';
@@ -770,14 +789,12 @@
           const fig = document.createElement('div');
           fig.className = 'cm-obs-embed-figure vault-embed-figure';
           const img = document.createElement('img');
-          img.src = assetUrl;
-          img.loading = 'eager';
-          img.decoding = 'async';
-          img.className = 'vault-embed-img';
           const dimMatch = /^(\d+)(?:x(\d+))?$/i.exec(sizeOrAlt);
+          let displayWidthPx = 0;
           if (dimMatch) {
             const w = Math.max(24, Math.min(2400, Number(dimMatch[1])));
             const h = dimMatch[2] ? Math.max(24, Math.min(2400, Number(dimMatch[2]))) : 0;
+            displayWidthPx = w;
             img.style.maxWidth = `${w}px`;
             img.style.width = '100%';
             if (h) {
@@ -788,6 +805,18 @@
           } else {
             img.alt = sizeOrAlt || cleanTarget;
           }
+          const thumbUrl = buildVaultAssetThumbUrl(cleanTarget, displayWidthPx);
+          if (thumbUrl !== assetUrl) {
+            img.addEventListener('error', () => {
+              if (img.dataset.thumbFallback) return;
+              img.dataset.thumbFallback = '1';
+              img.src = assetUrl;
+            }, { once: true });
+          }
+          img.src = thumbUrl;
+          img.loading = 'eager';
+          img.decoding = 'async';
+          img.className = 'vault-embed-img';
           img.addEventListener('mousedown', jumpToEdit);
           fig.appendChild(img);
           return fig;
@@ -2006,13 +2035,23 @@
       // Immediately warm embedded images in parallel while CodeMirror mounts
       if (incomingContent.includes('![[')) {
         if (!vState.preloadedAssets) vState.preloadedAssets = new Set();
-        const embedRe = /!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
+        const embedRe = /!\[\[([^\]]+)\]\]/g;
         let em;
         while ((em = embedRe.exec(incomingContent)) !== null) {
-          const target = em[1].trim();
-          const ext = extOf(target);
+          const raw = em[1].trim();
+          let target = raw;
+          let sizeOrAlt = '';
+          const pipeIdx = raw.indexOf('|');
+          if (pipeIdx !== -1) {
+            target = raw.slice(0, pipeIdx).trim();
+            sizeOrAlt = raw.slice(pipeIdx + 1).trim();
+          }
+          const cleanTarget = target.split('#')[0].trim();
+          const ext = extOf(cleanTarget);
           if (!IMAGE_EXTS.has(ext)) continue;
-          const url = `/api/vault/asset?name=${encodeURIComponent(target)}`;
+          const dimMatch = /^(\d+)(?:x(\d+))?$/i.exec(sizeOrAlt);
+          const displayWidthPx = dimMatch ? Math.max(24, Math.min(2400, Number(dimMatch[1]))) : 0;
+          const url = buildVaultAssetThumbUrl(cleanTarget, displayWidthPx);
           if (vState.preloadedAssets.has(url)) continue;
           vState.preloadedAssets.add(url);
           const pre = new Image();

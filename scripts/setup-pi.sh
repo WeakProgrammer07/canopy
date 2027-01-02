@@ -305,8 +305,8 @@ MODEL_DIR="$HOME/.config/canopy/models"
 mkdir -p "$MODEL_DIR"
 if [ "$SKIP_WHISPER" != "true" ]; then
   WHISPER_BIN="$(command -v whisper-cli || true)"
-  if [ -z "$WHISPER_BIN" ]; then
-    log "Building whisper-cli (CPU/NEON) from ggml-org/whisper.cpp"
+  if [ -z "$WHISPER_BIN" ] || ! command -v whisper-server >/dev/null 2>&1; then
+    log "Building whisper-cli and whisper-server (CPU/NEON) from ggml-org/whisper.cpp"
     WHISPER_SRC="$HOME/.local/src/whisper.cpp"
     mkdir -p "$HOME/.local/src" "$HOME/.local/bin"
     if [ ! -d "$WHISPER_SRC/.git" ]; then
@@ -319,11 +319,33 @@ if [ "$SKIP_WHISPER" != "true" ]; then
       -DBUILD_SHARED_LIBS=OFF \
       -DWHISPER_BUILD_TESTS=OFF \
       -DWHISPER_BUILD_EXAMPLES=ON
-    cmake --build "$WHISPER_SRC/build" --target whisper-cli -j "$(nproc)"
+    cmake --build "$WHISPER_SRC/build" --target whisper-cli whisper-server -j "$(nproc)"
     cp "$WHISPER_SRC/build/bin/whisper-cli" "$HOME/.local/bin/whisper-cli"
+    cp "$WHISPER_SRC/build/bin/whisper-server" "$HOME/.local/bin/whisper-server"
     WHISPER_BIN="$HOME/.local/bin/whisper-cli"
   fi
   download_resumable "$WHISPER_MODEL_URL" "$MODEL_DIR/$WHISPER_MODEL_NAME" "$WHISPER_MODEL_SHA256"
+
+  WHISPER_SRV_BIN="$(command -v whisper-server || echo "$HOME/.local/bin/whisper-server")"
+  WHISPER_THREADS="$(nproc)"
+  if [ "$WHISPER_THREADS" -gt 4 ]; then WHISPER_THREADS=4; fi
+  log "Writing $UNIT_DIR/canopy-whisper.service"
+  cat >"$UNIT_DIR/canopy-whisper.service" <<EOF
+[Unit]
+Description=Canopy whisper.cpp Dictation Server (base.en)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment="TMPDIR=/dev/shm"
+ExecStart=$WHISPER_SRV_BIN -m $MODEL_DIR/$WHISPER_MODEL_NAME --host 127.0.0.1 --port 8082 -l en -nt -t $WHISPER_THREADS
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
 else
   log "Skipping Whisper dictation setup (--skip-whisper)"
 fi
@@ -362,6 +384,9 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 systemctl --user daemon-reload
 if [ "$OCR_BACKEND" = "llamacpp" ]; then
   systemctl --user enable --now canopy-llamacpp.service
+fi
+if [ "$SKIP_WHISPER" != "true" ] && [ -f "$UNIT_DIR/canopy-whisper.service" ]; then
+  systemctl --user enable --now canopy-whisper.service
 fi
 systemctl --user enable --now canopy.service
 
@@ -413,10 +438,12 @@ else
 fi
 
 if [ "$SKIP_WHISPER" != "true" ]; then
-  if command -v whisper-cli >/dev/null 2>&1 && [ -f "$MODEL_DIR/$WHISPER_MODEL_NAME" ]; then
-    echo "  Whisper:   OK (whisper-cli + $WHISPER_MODEL_NAME)"
+  if curl -fsS "http://127.0.0.1:8082/" >/dev/null 2>&1; then
+    echo "  Whisper:   OK (whisper-server at http://127.0.0.1:8082 + $WHISPER_MODEL_NAME)"
+  elif command -v whisper-cli >/dev/null 2>&1 && [ -f "$MODEL_DIR/$WHISPER_MODEL_NAME" ]; then
+    echo "  Whisper:   OK (whisper-cli fallback ready + $WHISPER_MODEL_NAME)"
   else
-    warn "Whisper binary or model missing — check ~/.local/bin/whisper-cli and $MODEL_DIR/$WHISPER_MODEL_NAME"
+    warn "Whisper binary or model missing — check ~/.local/bin/whisper-server and $MODEL_DIR/$WHISPER_MODEL_NAME"
   fi
 else
   echo "  Whisper:   Skipped"

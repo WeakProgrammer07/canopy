@@ -1170,6 +1170,127 @@ priv fn center_snippet(line: str, q_lower: str, max_len: u64) -> str {
     "${prefix}${core}${suffix}"
 }
 
+pub struct VaultSearchDoc {
+    pub rel: str,
+    pub name: str,
+    pub name_lower: str,
+    pub rel_no_ext_lower: str,
+    pub text_lower: str,
+    pub lines: Vec<str>,
+}
+
+pub struct VaultSearchIndex {
+    pub root: str = "",
+    pub revision: u64 = 0u64,
+    pub docs: Vec<VaultSearchDoc> = [],
+}
+
+pub fn build_vault_search_index(cfg: AppConfig, at_revision: u64) -> VaultSearchIndex needs { std.sys.Fs } {
+    let root: str = notes_repo_root(cfg)
+    let md_files: Vec<str> = []
+    let root_exists: bool = std.sys.Fs.exists(root) catch { std.sys.IoError { .. } => false }
+    if root_exists {
+        collect_all_vault_md_files(root, "", mut md_files, 0u64)
+    }
+    md_files.sort_by { a, b => vault_cmp_ascii_ci(a, b) }
+
+    let docs: Vec<VaultSearchDoc> = []
+    for i in 0u64..md_files.len() {
+        let rel: str = md_files[i].clone()
+        let name: str = vault_basename_no_ext(rel)
+        let rel_no_ext: str = vault_strip_md_ext(rel)
+        let name_lower: str = std.text.ascii_lower_str(name)
+        let rel_no_ext_lower: str = std.text.ascii_lower_str(rel_no_ext)
+
+        let text_lower: str = ""
+        let lines: Vec<str> = []
+        let full: str = std.path.join(root, rel)
+        let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(full)
+        if st_res is .Ok(st) && st.kind == std.sys.FileKind.File && st.len <= VAULT_MAX_SEARCH_FILE_BYTES {
+            let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+                std.sys.IoError { .. } => [],
+            }
+            if !raw_bytes.is_empty() && raw_bytes.len() <= VAULT_MAX_SEARCH_FILE_BYTES {
+                let text: str = std.text.from_utf8_lossy(raw_bytes).replace("\r\n", "\n")
+                text_lower = std.text.ascii_lower_str(text)
+                lines = text.lines()
+            }
+        }
+        docs.push(VaultSearchDoc {
+            rel: rel,
+            name: name,
+            name_lower: name_lower,
+            rel_no_ext_lower: rel_no_ext_lower,
+            text_lower: text_lower,
+            lines: move lines,
+        })
+    }
+
+    VaultSearchIndex {
+        root: root,
+        revision: at_revision,
+        docs: move docs,
+    }
+}
+
+pub fn search_vault_index(idx: VaultSearchIndex, raw_query: str) -> VaultSearchResponse {
+    let q: str = raw_query.trim()
+    if q.is_empty() {
+        return VaultSearchResponse { query: "", results: [] }
+    }
+    let q_lower: str = std.text.ascii_lower_str(q)
+    let results: Vec<VaultSearchHit> = []
+
+    // Pass 1: title / path matches
+    for i in 0u64..idx.docs.len() {
+        if results.len() >= VAULT_MAX_SEARCH_HITS {
+            break
+        }
+        let doc: VaultSearchDoc = idx.docs[i].clone()
+        if doc.name_lower.contains(q_lower) || doc.rel_no_ext_lower.contains(q_lower) {
+            results.push(VaultSearchHit {
+                path: doc.rel.clone(),
+                name: doc.name.clone(),
+                match_type: "title",
+                line: 0u64,
+                snippet: truncate_snippet(doc.rel, 160u64),
+            })
+        }
+    }
+
+    // Pass 2: in-memory full-text content matches
+    for i in 0u64..idx.docs.len() {
+        if results.len() >= VAULT_MAX_SEARCH_HITS {
+            break
+        }
+        if !idx.docs[i].text_lower.contains(q_lower) {
+            continue
+        }
+        let doc: VaultSearchDoc = idx.docs[i].clone()
+        let file_hits: u64 = 0u64
+        for li in 0u64..doc.lines.len() {
+            if results.len() >= VAULT_MAX_SEARCH_HITS || file_hits >= 3u64 {
+                break
+            }
+            if std.text.ascii_lower_str(doc.lines[li]).contains(q_lower) {
+                results.push(VaultSearchHit {
+                    path: doc.rel.clone(),
+                    name: doc.name.clone(),
+                    match_type: "content",
+                    line: li + 1u64,
+                    snippet: center_snippet(doc.lines[li], q_lower, 160u64),
+                })
+                file_hits += 1u64
+            }
+        }
+    }
+
+    VaultSearchResponse {
+        query: q,
+        results: move results,
+    }
+}
+
 pub fn search_vault_notes(cfg: AppConfig, raw_query: str) -> VaultSearchResponse needs { std.sys.Fs } {
     let q: str = raw_query.trim()
     if q.is_empty() {
@@ -1313,6 +1434,223 @@ priv fn find_shortest_asset_match(
             _ => {},
         }
     }
+}
+
+pub fn bucket_thumb_width(raw_w: str) -> u64 {
+    let trimmed: str = raw_w.trim()
+    if trimmed.is_empty() {
+        return 0u64
+    }
+    let parsed: u64 = std.text.parse_u64(trimmed) catch { _ => return 0u64 }
+    if parsed == 0u64 || parsed > 1280u64 {
+        0u64
+    } else if parsed <= 320u64 {
+        320u64
+    } else if parsed <= 640u64 {
+        640u64
+    } else if parsed <= 960u64 {
+        960u64
+    } else {
+        1280u64
+    }
+}
+
+priv fn is_thumbnailable_ctype(ctype: str) -> bool {
+    ctype == "image/png" || ctype == "image/jpeg" || ctype == "image/webp"
+}
+
+priv fn hash_fnv64(s: str) -> str {
+    let h1: u64 = 5381u64
+    let h2: u64 = 216613u64
+    let b: [u8] = std.bytes.of_str(s).view_of()
+    for i in 0u64..b.len() {
+        let byte_v: u64 = b[i].to_u64()
+        h1 = (h1 * 131u64 + byte_v) % 1_000_000_007u64
+        h2 = (h2 * 137u64 + byte_v) % 1_000_000_009u64
+    }
+    "${h1}_${h2}"
+}
+
+pub fn resolve_vault_asset_file(cfg: AppConfig, raw_name: str) -> Option<(str, str, u64)> needs { std.sys.Fs } {
+    let .Some(clean) = validate_vault_rel_path(raw_name) else {
+        return .None
+    }
+    let ctype: str = vault_asset_content_type(clean)
+    if ctype.is_empty() {
+        return .None
+    }
+    let ext: str = vault_file_ext_lower(clean)
+    let max_bytes: u64 = vault_asset_max_bytes(ext)
+    let root: str = notes_repo_root(cfg)
+
+    let resolved_rel: Option<str> = .None
+    let exact_full: str = std.path.join(root, clean)
+    let exact_st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(exact_full)
+    if exact_st is .Ok(st) && st.kind == std.sys.FileKind.File && vault_path_within_root(root, exact_full) {
+        resolved_rel = .Some(clean.clone())
+    } else if !clean.contains("/") {
+        let attach_dirs: Vec<str> = ["Attachments", "attachments", "Daily/attachments", "assets", "Assets", "media", "Media"]
+        for d in 0u64..attach_dirs.len() {
+            if resolved_rel is .Some(_) {
+                break
+            }
+            let dir_rel: str = attach_dirs[d].clone()
+            let direct_rel: str = "${dir_rel}/${clean}"
+            let direct_full: str = std.path.join(root, direct_rel)
+            let direct_st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(direct_full)
+            if direct_st is .Ok(dst) && dst.kind == std.sys.FileKind.File && vault_path_within_root(root, direct_full) {
+                resolved_rel = .Some(direct_rel)
+                break
+            }
+            let dir_full: str = std.path.join(root, dir_rel)
+            let sub_entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir_full) catch {
+                std.sys.IoError { .. } => continue,
+            }
+            for s in 0u64..sub_entries.len() {
+                if sub_entries[s].kind != std.sys.FileKind.Dir {
+                    continue
+                }
+                let sub_name: str = sub_entries[s].name.clone()
+                if vault_skip_dir(sub_name) {
+                    continue
+                }
+                let cand_rel: str = "${dir_rel}/${sub_name}/${clean}"
+                let cand_full: str = std.path.join(root, cand_rel)
+                let cand_st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(cand_full)
+                if cand_st is .Ok(cst) && cst.kind == std.sys.FileKind.File && vault_path_within_root(root, cand_full) {
+                    resolved_rel = .Some(cand_rel)
+                    break
+                }
+            }
+        }
+    }
+    if resolved_rel is .None {
+        let target_lower: str = std.text.ascii_lower_str(clean)
+        let target_is_path: bool = clean.contains("/")
+        let visited: u64 = 0u64
+        find_shortest_asset_match(root, "", target_lower, target_is_path, mut resolved_rel, mut visited, 0u64)
+        if resolved_rel is .None && target_is_path {
+            let base_lower: str = std.text.ascii_lower_str(vault_basename_with_ext(clean))
+            let visited_base: u64 = 0u64
+            find_shortest_asset_match(root, "", base_lower, false, mut resolved_rel, mut visited_base, 0u64)
+        }
+    }
+
+    let .Some(found_rel) = resolved_rel else {
+        return .None
+    }
+    let full: str = std.path.join(root, found_rel)
+    if !vault_path_within_root(root, full) {
+        return .None
+    }
+    let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(full)
+    let .Ok(st) = st_res else {
+        return .None
+    }
+    if st.kind != std.sys.FileKind.File || st.len > max_bytes {
+        return .None
+    }
+    .Some((full, ctype, st.len))
+}
+
+priv fn file_exists_nonempty(path: str) -> bool needs { std.sys.Fs } {
+    let st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(path)
+    match st {
+        .Ok(s) => s.kind == std.sys.FileKind.File && s.len > 0u64,
+        .Err(_) => false,
+    }
+}
+
+pub fn load_vault_asset_sized(cfg: AppConfig, raw_name: str, thumb_width: u64) -> Option<(Vec<u8>, str)> needs { std.sys.Fs, std.sys.Process } {
+    let .Some((full, ctype, src_len)) = resolve_vault_asset_file(cfg, raw_name) else {
+        return .None
+    }
+
+    // Attempt WebP/JPEG thumbnail when a valid bucket width is requested for raster images
+    if thumb_width > 0u64 && is_thumbnailable_ctype(ctype) {
+        let thumb_dir: str = "/tmp/canopy-thumbs"
+        let _mk: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(thumb_dir)
+        let key_hash: str = hash_fnv64("${full}|${src_len}|${thumb_width}")
+        let webp_path: str = "${thumb_dir}/${key_hash}.webp"
+        let jpg_path: str = "${thumb_dir}/${key_hash}.jpg"
+
+        if file_exists_nonempty(webp_path.clone()) {
+            let wb: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(webp_path)
+            if wb is .Ok(bytes) && !bytes.is_empty() {
+                if bytes.len() < src_len {
+                    return .Some((move bytes, "image/webp"))
+                }
+            }
+        }
+        if file_exists_nonempty(jpg_path.clone()) {
+            let jb: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(jpg_path)
+            if jb is .Ok(bytes) && !bytes.is_empty() {
+                if bytes.len() < src_len {
+                    return .Some((move bytes, "image/jpeg"))
+                }
+            }
+        }
+
+        // 1. Prefer cwebp (true WebP, super compact for screenshots)
+        let cwebp_bin: str = if file_exists_nonempty("/opt/homebrew/bin/cwebp") {
+            "/opt/homebrew/bin/cwebp"
+        } else if file_exists_nonempty("/usr/bin/cwebp") {
+            "/usr/bin/cwebp"
+        } else {
+            "cwebp"
+        }
+        let wcmd: std.sys.Command = std.sys.command(cwebp_bin)
+        std.sys.arg(mut wcmd, "-quiet")
+        std.sys.arg(mut wcmd, "-q")
+        std.sys.arg(mut wcmd, "82")
+        std.sys.arg(mut wcmd, "-resize")
+        std.sys.arg(mut wcmd, "${thumb_width}")
+        std.sys.arg(mut wcmd, "0")
+        std.sys.arg(mut wcmd, full.clone())
+        std.sys.arg(mut wcmd, "-o")
+        std.sys.arg(mut wcmd, webp_path.clone())
+        std.sys.timeout(mut wcmd, 15_000_000_000u64)
+        let wres: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(wcmd)
+        if wres is .Ok(wout) && !wout.timed_out && file_exists_nonempty(webp_path.clone()) {
+            let wb: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(webp_path)
+            if wb is .Ok(bytes) && !bytes.is_empty() && bytes.len() < src_len {
+                return .Some((move bytes, "image/webp"))
+            }
+        }
+
+        // 2. Fallback: ffmpeg JPEG thumbnail
+        let ff_bin: str = if file_exists_nonempty("/opt/homebrew/bin/ffmpeg") {
+            "/opt/homebrew/bin/ffmpeg"
+        } else if file_exists_nonempty("/usr/bin/ffmpeg") {
+            "/usr/bin/ffmpeg"
+        } else {
+            "ffmpeg"
+        }
+        let fcmd: std.sys.Command = std.sys.command(ff_bin)
+        std.sys.arg(mut fcmd, "-y")
+        std.sys.arg(mut fcmd, "-loglevel")
+        std.sys.arg(mut fcmd, "error")
+        std.sys.arg(mut fcmd, "-i")
+        std.sys.arg(mut fcmd, full.clone())
+        std.sys.arg(mut fcmd, "-vf")
+        std.sys.arg(mut fcmd, "scale='min(${thumb_width},iw)':-2")
+        std.sys.arg(mut fcmd, "-q:v")
+        std.sys.arg(mut fcmd, "4")
+        std.sys.arg(mut fcmd, jpg_path.clone())
+        std.sys.timeout(mut fcmd, 15_000_000_000u64)
+        let fres: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(fcmd)
+        if fres is .Ok(fout) && !fout.timed_out && file_exists_nonempty(jpg_path.clone()) {
+            let jb: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(jpg_path)
+            if jb is .Ok(bytes) && !bytes.is_empty() && bytes.len() < src_len {
+                return .Some((move bytes, "image/jpeg"))
+            }
+        }
+    }
+
+    let bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    .Some((move bytes, ctype))
 }
 
 pub fn load_vault_asset(cfg: AppConfig, raw_name: str) -> Option<(Vec<u8>, str)> needs { std.sys.Fs } {
