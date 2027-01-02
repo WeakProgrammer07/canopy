@@ -521,9 +521,75 @@ function capitalize(s) {
 // Refresh & Render
 // =========================================================================
 
+const STATE_CACHE_KEY = 'canopy-state-cache';
+let vaultAssetsPromise = null;
+
+function loadCachedState() {
+  try {
+    const raw = localStorage.getItem(STATE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.events) && Array.isArray(parsed.tasks)) {
+      return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function saveCachedState(snapshot) {
+  try {
+    if (snapshot) localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(snapshot));
+  } catch (_) {}
+}
+
+function loadStylesheetOnce(href) {
+  if (document.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = href;
+  document.head.appendChild(link);
+}
+
+function loadScriptOnce(src) {
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${src}"]`);
+    if (existing) {
+      if (existing.dataset.loaded === '1') resolve();
+      else {
+        existing.addEventListener('load', () => resolve(), { once: true });
+        existing.addEventListener('error', reject, { once: true });
+      }
+      return;
+    }
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = false;
+    s.addEventListener('load', () => { s.dataset.loaded = '1'; resolve(); }, { once: true });
+    s.addEventListener('error', reject, { once: true });
+    document.body.appendChild(s);
+  });
+}
+
+function ensureVaultAssetsLoaded() {
+  if (window.CanopyVault) return Promise.resolve();
+  if (vaultAssetsPromise) return vaultAssetsPromise;
+  loadStylesheetOnce('/vendor/katex/katex.min.css');
+  vaultAssetsPromise = (async () => {
+    await loadScriptOnce('/vendor/katex/katex.min.js');
+    await loadScriptOnce('/vendor/cm6/cm6.bundle.js');
+    await loadScriptOnce('/obsidian.js?v=27');
+  })().catch((err) => {
+    vaultAssetsPromise = null;
+    console.warn('Could not load Vault assets:', err);
+  });
+  return vaultAssetsPromise;
+}
+
 async function refreshState() {
   try {
-    state.snapshot = await api('/api/state');
+    const next = await api('/api/state');
+    state.snapshot = next;
+    saveCachedState(next);
     if (typeof state.snapshot.revision === 'number') {
       state.lastRevision = Math.max(state.lastRevision, state.snapshot.revision);
     }
@@ -537,7 +603,9 @@ async function refreshState() {
     }
     renderAll();
   } catch (err) {
-    showToast(`Could not load workspace: ${err.message}`, true);
+    if (!state.snapshot) {
+      showToast(`Could not load workspace: ${err.message}`, true);
+    }
   }
 }
 
@@ -613,7 +681,13 @@ function setActiveView(view) {
   updateHandwritingBodyClass();
   renderAll();
   if (view === 'vault' && prevView !== 'vault') {
-    window.CanopyVault?.onActivate?.();
+    if (window.CanopyVault) {
+      window.CanopyVault.onActivate?.();
+    } else {
+      ensureVaultAssetsLoaded().then(() => {
+        if (state.activeView === 'vault') window.CanopyVault?.onActivate?.();
+      });
+    }
   }
 }
 
@@ -4136,7 +4210,26 @@ installModalFallbacks();
 applyPalette(getStoredPalette());
 updateThemeControlsUI();
 bindEvents();
-refreshState().then(() => connectLiveStream());
+
+// Instant frame-1 hydration from last cached snapshot so Calendar appears immediately
+const cachedSnapshot = loadCachedState();
+if (cachedSnapshot) {
+  state.snapshot = cachedSnapshot;
+  if (typeof cachedSnapshot.revision === 'number') {
+    state.lastRevision = cachedSnapshot.revision;
+  }
+  renderAll();
+}
+
+refreshState().then(() => {
+  connectLiveStream();
+  // Quietly warm Vault/KaTeX/CodeMirror bundles after Calendar has painted
+  if ('requestIdleCallback' in window) {
+    requestIdleCallback(() => ensureVaultAssetsLoaded(), { timeout: 2500 });
+  } else {
+    setTimeout(() => ensureVaultAssetsLoaded(), 1200);
+  }
+});
 
 // Gentle fallback poll only if SSE stream is temporarily disconnected
 setInterval(() => {
