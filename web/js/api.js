@@ -2,13 +2,31 @@
 // API, Toast, Snapshot Cache & Lazy Asset Loaders
 // =========================================================================
 
+import { enqueueOfflineMutation, isQueueableRequest } from './offline.js?v=36';
+
 export const STATE_CACHE_KEY = 'canopy-state-cache';
 
 export async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
+  const method = String(options.method || 'GET').toUpperCase();
+  if (!navigator.onLine && isQueueableRequest(path, method)) {
+    const count = enqueueOfflineMutation(path, options);
+    return { ok: true, queued: true, queue_count: count };
+  }
+
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options,
+    });
+  } catch (networkErr) {
+    if (isQueueableRequest(path, method)) {
+      const count = enqueueOfflineMutation(path, options);
+      return { ok: true, queued: true, queue_count: count };
+    }
+    throw networkErr;
+  }
+
   const text = await res.text();
   let data = null;
   try {

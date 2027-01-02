@@ -1049,6 +1049,8 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Get, "/themes.js", 111u32)?
     b.add(http.Method.Get, "/themes.css", 112u32)?
     b.add(http.Method.Get, "/js/{file}", 113u32)?
+    b.add(http.Method.Get, "/sw.js", 114u32)?
+    b.add(http.Method.Get, "/manifest.webmanifest", 115u32)?
 
     // Workspace state & config
     b.add(http.Method.Get, "/api/state", 10u32)?
@@ -1145,6 +1147,8 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             }
             serve_vendor_static_file(web_dir, "js/${file}", "application/javascript; charset=utf-8")
         },
+        114u32 => serve_static_file(web_dir, "sw.js", "application/javascript; charset=utf-8").with_header("Service-Worker-Allowed", "/"),
+        115u32 => serve_static_file(web_dir, "manifest.webmanifest", "application/manifest+json; charset=utf-8"),
         6u32 => {
             let file: str = url_decode_path_segment(req.param(0u64) ?? "")
             if !is_safe_katex_asset(file) {

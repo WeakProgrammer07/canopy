@@ -737,6 +737,28 @@ button {
   gap: 8px;
 }
 
+.offline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  min-block-size: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--subtle);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.offline-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #c08a3b;
+}
+
 .timer-pill {
   display: inline-flex;
   align-items: center;

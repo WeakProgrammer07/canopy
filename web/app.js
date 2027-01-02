@@ -27,7 +27,12 @@ import {
   saveCachedState,
   loadStylesheetOnce,
   loadScriptOnce,
-} from './js/api.js?v=35';
+} from './js/api.js?v=36';
+
+import {
+  getOfflineQueueCount,
+  flushOfflineQueue,
+} from './js/offline.js?v=36';
 
 // =========================================================================
 // State
@@ -4033,6 +4038,13 @@ function resumeFromBackground() {
     updateMiniTimerPill();
     updateDocumentTitle();
   }
+  updateOfflinePill();
+  flushOfflineQueue().then((res) => {
+    if (res && res.synced > 0) {
+      showToast(`Synced ${res.synced} offline ${res.synced === 1 ? 'change' : 'changes'}.`);
+      refreshState();
+    }
+  });
   if (!state.liveSource || state.liveSource.readyState === 2) {
     connectLiveStream();
   }
@@ -4040,6 +4052,31 @@ function resumeFromBackground() {
     refreshState();
   }
 }
+
+function updateOfflinePill() {
+  const pill = document.getElementById('offline-pill');
+  const text = document.getElementById('offline-pill-text');
+  if (!pill || !text) return;
+  const queued = getOfflineQueueCount();
+  const offline = !navigator.onLine;
+  if (!offline && queued === 0) {
+    pill.hidden = true;
+    return;
+  }
+  pill.hidden = false;
+  if (offline && queued > 0) text.textContent = `Offline · ${queued}`;
+  else if (offline) text.textContent = 'Offline';
+  else text.textContent = `Sync ${queued}`;
+}
+
+window.addEventListener('offline', updateOfflinePill);
+window.addEventListener('canopy:offline-queue-changed', (e) => {
+  updateOfflinePill();
+  if (e.detail && e.detail.synced > 0) {
+    showToast(`Synced ${e.detail.synced} offline ${e.detail.synced === 1 ? 'change' : 'changes'}.`);
+    refreshState();
+  }
+});
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) resumeFromBackground();
@@ -4056,6 +4093,23 @@ installModalFallbacks();
 applyPalette(getStoredPalette());
 updateThemeControlsUI();
 bindEvents();
+updateOfflinePill();
+document.getElementById('offline-pill')?.addEventListener('click', () => {
+  flushOfflineQueue().then((res) => {
+    if (res && res.synced > 0) {
+      showToast(`Synced ${res.synced} offline ${res.synced === 1 ? 'change' : 'changes'}.`);
+      refreshState();
+    } else if (!navigator.onLine) {
+      showToast('Still offline — changes will sync automatically when reconnected.');
+    }
+  });
+});
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch((err) => {
+    console.warn('Service worker registration failed:', err);
+  });
+}
 
 // Instant frame-1 hydration from last cached snapshot so Calendar appears immediately
 const cachedSnapshot = loadCachedState();
