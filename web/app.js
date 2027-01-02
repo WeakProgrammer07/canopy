@@ -32,7 +32,12 @@ import {
 import {
   getOfflineQueueCount,
   flushOfflineQueue,
-} from './js/offline.js?v=36';
+} from './js/offline.js?v=37';
+
+import {
+  setupWhisperDictation,
+  cancelWhisperDictation,
+} from './js/dictate.js?v=37';
 
 // =========================================================================
 // State
@@ -527,8 +532,9 @@ function updateHandwritingBodyClass() {
 
 function setActiveView(view) {
   const prevView = state.activeView;
-  if (prevView === 'notes' && view !== 'notes' && state.noteDirty) {
-    saveCurrentDailyNote({ silent: true });
+  if (prevView === 'notes' && view !== 'notes') {
+    if (state.noteDirty) saveCurrentDailyNote({ silent: true });
+    cancelWhisperDictation();
   }
   state.activeView = view;
   state.tagFilter = '';
@@ -2426,21 +2432,29 @@ function openSettingsDialog(initialTab) {
 // =========================================================================
 
 function setNoteTab(tab) {
-  state.noteTab = tab === 'preview' ? 'preview' : (tab === 'handwrite' ? 'handwrite' : 'write');
+  const prevTab = state.noteTab;
+  state.noteTab = tab === 'preview' ? 'preview' : (tab === 'handwrite' ? 'handwrite' : (tab === 'dictate' ? 'dictate' : 'write'));
+  if (prevTab === 'dictate' && state.noteTab !== 'dictate') {
+    cancelWhisperDictation();
+  }
   const writeBtn = document.getElementById('tab-note-write');
   const prevBtn = document.getElementById('tab-note-preview');
   const hwBtn = document.getElementById('tab-note-handwrite');
+  const dicBtn = document.getElementById('tab-note-dictate');
   const writePanel = document.getElementById('panel-note-write');
   const prevPanel = document.getElementById('panel-note-preview');
   const hwPanel = document.getElementById('panel-note-handwrite');
+  const dicPanel = document.getElementById('panel-note-dictate');
 
   const isWrite = state.noteTab === 'write';
   const isPreview = state.noteTab === 'preview';
   const isHandwrite = state.noteTab === 'handwrite';
+  const isDictate = state.noteTab === 'dictate';
 
   writeBtn.setAttribute('aria-selected', String(isWrite));
   prevBtn.setAttribute('aria-selected', String(isPreview));
   hwBtn.setAttribute('aria-selected', String(isHandwrite));
+  if (dicBtn) dicBtn.setAttribute('aria-selected', String(isDictate));
 
   if (isWrite) writePanel.removeAttribute('hidden');
   else writePanel.setAttribute('hidden', 'until-found');
@@ -2460,6 +2474,11 @@ function setNoteTab(tab) {
     hwPanel.removeAttribute('hidden');
   } else {
     hwPanel.setAttribute('hidden', 'until-found');
+  }
+
+  if (dicPanel) {
+    if (isDictate) dicPanel.removeAttribute('hidden');
+    else dicPanel.setAttribute('hidden', 'until-found');
   }
   updateHandwritingBodyClass();
   if (isHandwrite) {
@@ -3579,7 +3598,20 @@ function bindEvents() {
   document.getElementById('panel-note-preview').addEventListener('beforematch', () => setNoteTab('preview'));
   document.getElementById('panel-note-write').addEventListener('beforematch', () => setNoteTab('write'));
   document.getElementById('panel-note-handwrite').addEventListener('beforematch', () => setNoteTab('handwrite'));
+  document.getElementById('panel-note-dictate')?.addEventListener('beforematch', () => setNoteTab('dictate'));
   setupHandwriteCanvas();
+  setupWhisperDictation({
+    api,
+    showToast,
+    onInsert: (text) => {
+      const editor = document.getElementById('daily-note-editor');
+      const cur = editor.value.trimEnd();
+      editor.value = cur ? `${cur}\n\n${text}` : text;
+      editor.dispatchEvent(new Event('input'));
+      setNoteTab('write');
+      showToast('Inserted dictation into daily note.');
+    },
+  });
 
   const noteEditor = document.getElementById('daily-note-editor');
   noteEditor.addEventListener('input', () => {

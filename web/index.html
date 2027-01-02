@@ -19,8 +19,8 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/favicon.svg">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/themes.css?v=36">
-  <link rel="stylesheet" href="/styles.css?v=36">
+  <link rel="stylesheet" href="/themes.css?v=37">
+  <link rel="stylesheet" href="/styles.css?v=37">
 </head>
 <body>
   <a href="#page-main" class="skip-link visually-hidden">Skip to content</a>
@@ -475,6 +475,7 @@
                   <button type="button" role="tab" id="tab-note-write" class="notes-tab" aria-selected="true" data-note-tab="write">Write</button>
                   <button type="button" role="tab" id="tab-note-preview" class="notes-tab" aria-selected="false" data-note-tab="preview">Preview</button>
                   <button type="button" role="tab" id="tab-note-handwrite" class="notes-tab" aria-selected="false" data-note-tab="handwrite">Handwrite</button>
+                  <button type="button" role="tab" id="tab-note-dictate" class="notes-tab" aria-selected="false" data-note-tab="dictate">Dictate</button>
                 </div>
                 <div class="notes-toolbar-actions">
                   <span class="notes-save-status" id="notes-save-status">Saved</span>
@@ -553,6 +554,35 @@
                       <button type="button" class="btn btn-secondary btn-sm" id="btn-hw-save-sketch" title="Save current page as PNG in attachments and embed in daily note">Save sketch</button>
                       <button type="button" class="btn btn-primary btn-sm" id="btn-hw-convert">Convert to Markdown</button>
                     </div>
+                  </div>
+                </div>
+              </div>
+
+              <div role="tabpanel" id="panel-note-dictate" aria-labelledby="tab-note-dictate" hidden="until-found">
+                <div class="note-panel-inner dictate-panel">
+                  <div class="dictate-bar">
+                    <div class="dictate-controls">
+                      <button type="button" class="btn btn-primary btn-sm" id="btn-dictate-toggle">Start recording</button>
+                      <span class="dictate-status" id="dictate-status" role="status" aria-live="polite">
+                        <span class="dictate-dot" aria-hidden="true"></span>
+                        <span id="dictate-status-text">Ready</span>
+                      </span>
+                    </div>
+                    <div class="dictate-meta">
+                      <span class="dictate-engine-label">Local Whisper</span>
+                      <span class="dictate-word-count" id="dictate-word-count">0 words</span>
+                    </div>
+                  </div>
+
+                  <label for="dictate-transcript" class="visually-hidden">Dictated text</label>
+                  <textarea id="dictate-transcript" class="note-editor dictate-editor" placeholder="Press Start recording and speak. Tap Stop &amp; transcribe to convert locally with Whisper."></textarea>
+
+                  <div class="dictate-footer">
+                    <div class="dictate-footer-left">
+                      <button type="button" class="quiet-btn" id="btn-dictate-clear">Clear</button>
+                      <button type="button" class="quiet-btn" id="btn-dictate-copy">Copy</button>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-dictate-insert">Insert into note</button>
                   </div>
                 </div>
               </div>
@@ -1402,6 +1432,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app.js?v=36"></script>
+  <script type="module" src="/app.js?v=37"></script>
 </body>
 </html>

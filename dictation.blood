@@ -1,0 +1,251 @@
+namespace canopy
+
+// =========================================================================
+// On-Device Speech-to-Text Engine (whisper.cpp + ffmpeg)
+// Accepts base64 audio from MediaRecorder (iPhone mp4/m4a, Chrome/Opera webm)
+// =========================================================================
+
+@derive(std.Json, Eq)
+pub struct DictationRequest {
+    pub audio_base64: str,
+    pub mime_type: str = "audio/webm",
+    pub language: str = "en",
+}
+
+@derive(std.Json, Eq)
+pub struct DictationResponse {
+    pub ok: bool,
+    pub text: str = "",
+    pub engine: str = "whisper.cpp",
+    pub model: str = "base.en",
+    pub error: str = "",
+}
+
+priv fn audio_ext_for_mime(mime: str) -> str {
+    let lower: str = std.text.ascii_lower_str(mime.trim())
+    if lower.contains("mp4") || lower.contains("m4a") || lower.contains("aac") {
+        "m4a"
+    } else if lower.contains("ogg") || lower.contains("opus") {
+        "ogg"
+    } else if lower.contains("wav") {
+        "wav"
+    } else {
+        "webm"
+    }
+}
+
+priv fn file_exists_regular(path: str) -> bool needs { std.sys.Fs } {
+    let st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(path)
+    match st {
+        .Ok(s) => s.kind == std.sys.FileKind.File,
+        .Err(_) => false,
+    }
+}
+
+priv fn resolve_binary(candidates: Vec<str>, fallback: str) -> str needs { std.sys.Fs } {
+    for i in 0u64..candidates.len() {
+        let p: str = candidates[i].clone()
+        if file_exists_regular(p.clone()) {
+            return p
+        }
+    }
+    fallback.clone()
+}
+
+priv fn resolve_whisper_model_path() -> str needs { std.sys.Process, std.sys.Fs } {
+    let cmd: std.sys.Command = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "printf '%s' \"$$HOME/.config/canopy/models/ggml-base.en.bin\"")
+    std.sys.timeout(mut cmd, 5_000_000_000u64)
+    let res: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    match res {
+        .Ok(out) => {
+            let p: str = std.text.from_utf8_lossy(out.stdout).trim()
+            if !p.is_empty() && file_exists_regular(p.clone()) {
+                return p
+            }
+        },
+        .Err(_) => {},
+    }
+    let fallbacks: Vec<str> = [
+        "/opt/homebrew/share/whisper-cpp/ggml-base.en.bin",
+        "/usr/local/share/whisper-cpp/ggml-base.en.bin",
+    ]
+    for i in 0u64..fallbacks.len() {
+        if file_exists_regular(fallbacks[i].clone()) {
+            return fallbacks[i].clone()
+        }
+    }
+    ""
+}
+
+priv fn clean_whisper_stdout(raw: str) -> str {
+    let lines: Vec<str> = raw.split("\n")
+    let kept: Vec<str> = []
+    for i in 0u64..lines.len() {
+        let t: str = lines[i].trim()
+        if t.is_empty() {
+            continue
+        }
+        // Skip common whisper.cpp blank/noise placeholders
+        if t == "[BLANK_AUDIO]" || t == "(blank audio)" || t == "[Silence]" || t == "(silence)" {
+            continue
+        }
+        kept.push(t)
+    }
+    let out: str = ""
+    for i in 0u64..kept.len() {
+        if i > 0u64 {
+            out = "${out} ${kept[i]}"
+        } else {
+            out = kept[i].clone()
+        }
+    }
+    out.trim()
+}
+
+priv fn write_private_bytes_atomic(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f: std.sys.AtomicFile = std.sys.AtomicFile.create(path, 384u32)?
+    let wr: Result<(), std.sys.IoError> = try std.sys.AtomicFile.write_all(f, bytes)
+    if wr is .Err(e) {
+        std.sys.AtomicFile.abort(move f)
+        fail e
+    }
+    std.sys.AtomicFile.commit(move f)?
+}
+
+pub fn transcribe_audio_with_whisper(req: DictationRequest) -> DictationResponse needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let raw_b64: str = strip_data_url_prefix(req.audio_base64)
+    if raw_b64.is_empty() {
+        return DictationResponse { ok: false, error: "No audio recording provided." }
+    }
+
+    let decoded: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(raw_b64).view_of(), std.enc.Base64.Standard) catch {
+        std.Malformed { .. } => return DictationResponse { ok: false, error: "Invalid base64 audio data." },
+    }
+    if decoded.len() < 128u64 {
+        return DictationResponse { ok: false, error: "Recording is too short. Hold and speak a moment longer." }
+    }
+    if decoded.len() > 25_000_000u64 {
+        return DictationResponse { ok: false, error: "Recording exceeds the 25 MB limit." }
+    }
+
+    let model_path: str = resolve_whisper_model_path()
+    if model_path.is_empty() {
+        return DictationResponse {
+            ok: false,
+            error: "Whisper model not found at ~/.config/canopy/models/ggml-base.en.bin",
+        }
+    }
+
+    let whisper_bin: str = resolve_binary(
+        ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli", "/usr/bin/whisper-cli"],
+        "whisper-cli",
+    )
+    let ffmpeg_bin: str = resolve_binary(
+        ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"],
+        "ffmpeg",
+    )
+
+    let ext: str = audio_ext_for_mime(req.mime_type)
+    let stamp: str = generate_id("canopy_dictate")
+    let in_path: str = "/tmp/${stamp}.${ext}"
+    let wav_path: str = "/tmp/${stamp}.wav"
+    defer {
+        let _r1: Result<(), std.sys.IoError> = try std.sys.Fs.remove(in_path)
+        let _r2: Result<(), std.sys.IoError> = try std.sys.Fs.remove(wav_path)
+    }
+
+    let wr: Result<(), std.sys.IoError> = try write_private_bytes_atomic(in_path, decoded.view_of())
+    if wr is .Err(e) {
+        return DictationResponse {
+            ok: false,
+            error: "Failed writing temp audio file: ${std.sys.IoKind.message(e.kind)}",
+        }
+    }
+
+    // 1. Convert any browser recording format (mp4/m4a/webm/ogg) to 16 kHz mono WAV
+    let fcmd: std.sys.Command = std.sys.command(ffmpeg_bin)
+    std.sys.arg(mut fcmd, "-y")
+    std.sys.arg(mut fcmd, "-loglevel")
+    std.sys.arg(mut fcmd, "error")
+    std.sys.arg(mut fcmd, "-i")
+    std.sys.arg(mut fcmd, in_path)
+    std.sys.arg(mut fcmd, "-ar")
+    std.sys.arg(mut fcmd, "16000")
+    std.sys.arg(mut fcmd, "-ac")
+    std.sys.arg(mut fcmd, "1")
+    std.sys.arg(mut fcmd, "-c:a")
+    std.sys.arg(mut fcmd, "pcm_s16le")
+    std.sys.arg(mut fcmd, wav_path)
+    std.sys.timeout(mut fcmd, 45_000_000_000u64)
+
+    let fres: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(fcmd)
+    match fres {
+        .Ok(fout) => {
+            if fout.timed_out {
+                return DictationResponse { ok: false, error: "Audio conversion timed out." }
+            }
+            let ok: bool = match fout.status {
+                std.sys.Exit.Code { code } => code == 0u8,
+                _ => false,
+            }
+            if !ok {
+                let stderr_s: str = std.text.from_utf8_lossy(fout.stderr).trim()
+                return DictationResponse {
+                    ok: false,
+                    error: if stderr_s.is_empty() { "Could not convert audio with ffmpeg." } else { "ffmpeg error: ${stderr_s}" },
+                }
+            }
+        },
+        .Err(e) => return DictationResponse {
+            ok: false,
+            error: "Could not run ffmpeg: ${std.sys.IoKind.message(e.kind)}",
+        },
+    }
+
+    // 2. Run local whisper.cpp transcription (no timestamps, clean text on stdout)
+    let lang: str = if req.language.trim().is_empty() { "en" } else { req.language.trim() }
+    let wcmd: std.sys.Command = std.sys.command(whisper_bin)
+    std.sys.arg(mut wcmd, "-m")
+    std.sys.arg(mut wcmd, model_path)
+    std.sys.arg(mut wcmd, "-f")
+    std.sys.arg(mut wcmd, wav_path)
+    std.sys.arg(mut wcmd, "-l")
+    std.sys.arg(mut wcmd, lang)
+    std.sys.arg(mut wcmd, "-nt")
+    std.sys.arg(mut wcmd, "-np")
+    std.sys.timeout(mut wcmd, 120_000_000_000u64)
+
+    let wres: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(wcmd)
+    match wres {
+        .Ok(wout) => {
+            if wout.timed_out {
+                return DictationResponse { ok: false, error: "Whisper transcription timed out." }
+            }
+            let ok: bool = match wout.status {
+                std.sys.Exit.Code { code } => code == 0u8,
+                _ => false,
+            }
+            if !ok {
+                let stderr_s: str = std.text.from_utf8_lossy(wout.stderr).trim()
+                return DictationResponse {
+                    ok: false,
+                    error: if stderr_s.is_empty() { "whisper-cli failed." } else { "whisper-cli error: ${stderr_s}" },
+                }
+            }
+            let raw_text: str = std.text.from_utf8_lossy(wout.stdout)
+            DictationResponse {
+                ok: true,
+                text: clean_whisper_stdout(raw_text),
+                engine: "whisper.cpp",
+                model: "base.en",
+                error: "",
+            }
+        },
+        .Err(e) => DictationResponse {
+            ok: false,
+            error: "Could not run whisper-cli: ${std.sys.IoKind.message(e.kind)}",
+        },
+    }
+}

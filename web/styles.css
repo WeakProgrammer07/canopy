@@ -3554,6 +3554,110 @@ dialog.modal::backdrop {
 }
 
 /* =========================================================================
+   Local Whisper Dictation Tab
+   ========================================================================= */
+
+.dictate-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dictate-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dictate-controls,
+.dictate-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dictate-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dictate-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+
+.dictate-panel.is-recording .dictate-dot {
+  background: #c44a3a;
+  animation: dictate-pulse 1.1s ease-in-out infinite;
+}
+
+.dictate-panel.is-transcribing .dictate-dot {
+  background: var(--accent);
+  animation: dictate-pulse 0.8s ease-in-out infinite;
+}
+
+.dictate-panel.is-recording .dictate-status,
+.dictate-panel.is-transcribing .dictate-status {
+  color: var(--text);
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dictate-panel.is-recording .dictate-dot,
+  .dictate-panel.is-transcribing .dictate-dot {
+    animation: none;
+  }
+}
+
+@keyframes dictate-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
+}
+
+.dictate-engine-label {
+  font-size: 0.76rem;
+  color: var(--muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--subtle);
+}
+
+.dictate-word-count {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dictate-editor {
+  min-height: 280px;
+}
+
+.dictate-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dictate-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* =========================================================================
    Handwriting Canvas Tab
    ========================================================================= */
 
