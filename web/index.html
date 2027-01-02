@@ -40,6 +40,7 @@
         </div>
 
         <nav class="nav-group" aria-label="Primary">
+          <div class="sidebar-group-label">Schedule</div>
           <ul class="nav-list" role="list">
             <li>
               <button type="button" class="nav-item is-active" data-nav="calendar">
@@ -53,6 +54,10 @@
                 <span class="nav-label">Weekly</span>
               </button>
             </li>
+          </ul>
+
+          <div class="sidebar-group-label">Focus</div>
+          <ul class="nav-list" role="list">
             <li>
               <button type="button" class="nav-item" data-nav="tasks">
                 <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -60,6 +65,17 @@
                 <span class="nav-meta" id="count-tasks">0</span>
               </button>
             </li>
+            <li>
+              <button type="button" class="nav-item" data-nav="timer">
+                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.2V13l2.6 1.6M9.5 3.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                <span class="nav-label">Timer</span>
+                <span class="nav-meta" id="count-timer"></span>
+              </button>
+            </li>
+          </ul>
+
+          <div class="sidebar-group-label">Writing</div>
+          <ul class="nav-list" role="list">
             <li>
               <button type="button" class="nav-item" data-nav="notes">
                 <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M6.5 4.5h8l3.5 3.5v11.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19.5v-13.5A1.5 1.5 0 0 1 6.5 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14.5 4.5v3.5H18M8.5 12h7M8.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -70,13 +86,6 @@
               <button type="button" class="nav-item" data-nav="vault">
                 <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M4.5 6.5A2 2 0 0 1 6.5 4.5h4l2 2h5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.5 12.5h5M9.5 15.5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                 <span class="nav-label">Vault</span>
-              </button>
-            </li>
-            <li>
-              <button type="button" class="nav-item" data-nav="timer">
-                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.2V13l2.6 1.6M9.5 3.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-                <span class="nav-label">Timer</span>
-                <span class="nav-meta" id="count-timer"></span>
               </button>
             </li>
           </ul>
@@ -96,25 +105,30 @@
         </nav>
 
         <div class="sidebar-footer">
-          <div class="sync-row">
-            <div class="sync-info">
-              <span class="sync-dot" id="git-dot" aria-hidden="true"></span>
-              <span class="sync-branch" id="git-branch-label">main</span>
-              <span class="sync-state" id="git-dirty-label">Synced</span>
+          <div class="sync-card">
+            <div class="sync-row">
+              <div class="sync-info">
+                <span class="sync-dot" id="git-dot" aria-hidden="true"></span>
+                <span class="sync-branch" id="git-branch-label">main</span>
+                <span class="sync-state" id="git-dirty-label">Synced</span>
+              </div>
             </div>
-            <button type="button" class="quiet-btn" id="btn-git-sync">Sync</button>
+            <div class="sync-sub" id="git-sub-label">Local vault</div>
+            <div class="sync-actions">
+              <button type="button" class="footer-link-btn sync-action-btn" id="btn-git-pull">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13"><path d="M12 4v12m0 0l-4-4m4 4l4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span>Pull</span>
+              </button>
+              <button type="button" class="footer-link-btn sync-action-btn is-primary" id="btn-git-sync">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8m0-4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16m0 4v-4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span>Sync</span>
+              </button>
+            </div>
           </div>
-          <div class="sync-sub" id="git-sub-label">Local vault</div>
-          <div class="footer-links">
-            <button type="button" class="footer-link-btn" id="btn-git-pull">
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M12 4v12m0 0l-4-4m4 4l4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span>Pull</span>
-            </button>
-            <button type="button" class="footer-link-btn" id="btn-open-settings">
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
-              <span>Settings</span>
-            </button>
-          </div>
+          <button type="button" class="footer-link-btn sidebar-settings-btn" id="btn-open-settings">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+            <span>Settings</span>
+          </button>
         </div>
       </div>
     </aside>
