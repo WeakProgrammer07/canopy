@@ -28,6 +28,23 @@ pub struct GitCache {
 
 pub const GIT_CACHE_TTL_MS: u64 = 15_000u64
 
+pub const ASSET_CACHE_MAX_BYTES: u64 = 24u64 * 1024u64 * 1024u64
+pub const ASSET_CACHE_MAX_ITEM_BYTES: u64 = 4u64 * 1024u64 * 1024u64
+
+pub struct CachedAssetEntry {
+    pub key: str,
+    pub rel: str,
+    pub bytes: Vec<u8>,
+    pub ctype: str,
+    pub etag: str,
+}
+
+pub struct AssetCache {
+    pub root: str = "",
+    pub total_bytes: u64 = 0u64,
+    pub entries: Vec<CachedAssetEntry> = [],
+}
+
 pub struct ServerState {
     pub config_path: str,
     pub web_dir: str,
@@ -41,6 +58,7 @@ pub struct ServerState {
     pub vault_cache: Option<VaultCache> = .None,
     pub git_cache: Option<GitCache> = .None,
     pub notes_index: Option<NotesIndex> = .None,
+    pub asset_cache: AssetCache = AssetCache {},
     pub cache_hits: u64 = 0u64,
     pub cache_misses: u64 = 0u64,
     pub git_busy: bool = false,
@@ -73,6 +91,8 @@ pub shareable service StateStore {
     fn set_git_cache(move c: GitCache, at_revision: u64)
     fn get_notes_index(root: str) -> Option<NotesIndex>
     fn set_notes_index(move idx: NotesIndex, at_revision: u64)
+    fn get_cached_asset(root: str, key: str) -> Option<CachedAssetEntry>
+    fn put_cached_asset(root: str, move entry: CachedAssetEntry, at_revision: u64)
     fn try_acquire_job(kind: str) -> bool
     fn release_job(kind: str)
     fn is_job_busy(kind: str) -> bool
@@ -158,6 +178,7 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
             s.vault_cache = .None
             s.git_cache = .None
             s.notes_index = .None
+            s.asset_cache = AssetCache {}
             s.revision += 1u64
             s.revision
         })
@@ -200,6 +221,56 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
             if s.revision == at_revision {
                 s.notes_index = .Some(move idx)
             }
+        })
+    }
+    fn get_cached_asset(root: str, key: str) -> Option<CachedAssetEntry> {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if s.asset_cache.root != root {
+                return .None
+            }
+            for i in 0u64..s.asset_cache.entries.len() {
+                if s.asset_cache.entries[i].key == key {
+                    let e: CachedAssetEntry = s.asset_cache.entries[i].clone()
+                    return .Some(e)
+                }
+            }
+            .None
+        })
+    }
+    fn put_cached_asset(root: str, move entry: CachedAssetEntry, at_revision: u64) {
+        let entry_len: u64 = entry.bytes.len()
+        if entry_len > ASSET_CACHE_MAX_ITEM_BYTES {
+            return
+        }
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if s.revision != at_revision {
+                return
+            }
+            if s.asset_cache.root != root {
+                s.asset_cache = AssetCache {
+                    root: root.clone(),
+                    total_bytes: 0u64,
+                    entries: [],
+                }
+            }
+            for i in 0u64..s.asset_cache.entries.len() {
+                if s.asset_cache.entries[i].key == entry.key {
+                    return
+                }
+            }
+            while s.asset_cache.total_bytes + entry_len > ASSET_CACHE_MAX_BYTES && !s.asset_cache.entries.is_empty() {
+                let evicted_len: u64 = s.asset_cache.entries[0u64].bytes.len()
+                if s.asset_cache.total_bytes >= evicted_len {
+                    s.asset_cache.total_bytes -= evicted_len
+                } else {
+                    s.asset_cache.total_bytes = 0u64
+                }
+                let _removed: CachedAssetEntry = s.asset_cache.entries.remove(0u64) catch {
+                    std.NotFound { .. } => break,
+                }
+            }
+            s.asset_cache.total_bytes += entry_len
+            s.asset_cache.entries.push(move entry)
         })
     }
     // Test-and-set guards so the background worker and HTTP handlers never run
@@ -1761,14 +1832,44 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
         107u32 => {
             let raw_q: str = std.text.from_utf8_lossy(req.query())
             let name: str = extract_query_param(raw_q, "name")
-            match load_vault_asset(cfg, name) {
-                .Some((bytes, ctype)) => {
-                    let r: http.Response = http.Response.bytes(200u16, move bytes)
-                    let r2: http.Response = r.with_content_type(ctype)
-                    let r3: http.Response = r2.with_header("Cache-Control", "private, max-age=86400, stale-while-revalidate=604800")
-                    r3.with_header("X-Content-Type-Options", "nosniff")
+            let root: str = notes_repo_root(cfg.clone())
+            let key: str = std.text.ascii_lower_str(name.trim())
+            let cache_ctrl: str = if is_immutable_asset_name(name) {
+                "private, max-age=31536000, immutable"
+            } else {
+                "private, max-age=86400, stale-while-revalidate=604800"
+            }
+            let cached_opt: Option<CachedAssetEntry> = StateStore.get_cached_asset(root.clone(), key.clone())
+            match cached_opt {
+                .Some(entry) => {
+                    let r: http.Response = http.Response.bytes(200u16, entry.bytes)
+                    let r2: http.Response = r.with_content_type(entry.ctype)
+                    let r3: http.Response = r2.with_header("Cache-Control", cache_ctrl)
+                    let r4: http.Response = r3.with_header("ETag", entry.etag)
+                    r4.with_header("X-Content-Type-Options", "nosniff")
                 },
-                .None => http.Response.text(404u16, "Vault asset not found\n"),
+                .None => {
+                    let rev: u64 = StateStore.get_revision()
+                    match load_vault_asset(cfg, name) {
+                        .Some((bytes, ctype)) => {
+                            let etag: str = "\"${bytes.len()}-${rev}\""
+                            let entry: CachedAssetEntry = CachedAssetEntry {
+                                key: key,
+                                rel: name,
+                                bytes: bytes.clone(),
+                                ctype: ctype.clone(),
+                                etag: etag.clone(),
+                            }
+                            StateStore.put_cached_asset(root, move entry, rev)
+                            let r: http.Response = http.Response.bytes(200u16, move bytes)
+                            let r2: http.Response = r.with_content_type(ctype)
+                            let r3: http.Response = r2.with_header("Cache-Control", cache_ctrl)
+                            let r4: http.Response = r3.with_header("ETag", etag)
+                            r4.with_header("X-Content-Type-Options", "nosniff")
+                        },
+                        .None => http.Response.text(404u16, "Vault asset not found\n"),
+                    }
+                },
             }
         },
 

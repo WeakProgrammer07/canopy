@@ -2003,6 +2003,24 @@
         return;
       }
 
+      // Immediately warm embedded images in parallel while CodeMirror mounts
+      if (incomingContent.includes('![[')) {
+        if (!vState.preloadedAssets) vState.preloadedAssets = new Set();
+        const embedRe = /!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
+        let em;
+        while ((em = embedRe.exec(incomingContent)) !== null) {
+          const target = em[1].trim();
+          const ext = extOf(target);
+          if (!IMAGE_EXTS.has(ext)) continue;
+          const url = `/api/vault/asset?name=${encodeURIComponent(target)}`;
+          if (vState.preloadedAssets.has(url)) continue;
+          vState.preloadedAssets.add(url);
+          const pre = new Image();
+          pre.decoding = 'async';
+          pre.src = url;
+        }
+      }
+
       const prevScrollTop = preserveScroll && cmView ? cmView.scrollDOM.scrollTop : 0;
 
       vState.activePath = data.path || cleanPath;

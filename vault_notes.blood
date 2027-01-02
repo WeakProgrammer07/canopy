@@ -51,6 +51,12 @@ priv fn vault_is_tree_file_ext(ext: str) -> bool {
         || ext == "pdf"
 }
 
+pub fn is_immutable_asset_name(name: str) -> bool {
+    let base: str = vault_basename_with_ext(name.trim())
+    let lower: str = std.text.ascii_lower_str(base)
+    lower.starts_with("pasted image ") || lower.starts_with("sketch-")
+}
+
 pub fn vault_asset_content_type(name: str) -> str {
     match vault_file_ext_lower(name) {
         "png" => "image/png",
