@@ -67,10 +67,10 @@ pub shareable service StateStore {
     fn bump_revision() -> u64
     fn get_vault_cache(root: str) -> Option<VaultCache>
     fn set_vault_cache(move c: VaultCache, at_revision: u64)
-    fn invalidate_vault_cache()
+    fn invalidate_and_bump_revision() -> u64
     fn get_cache_stats() -> VaultCacheStats
     fn get_git_cache(key: str, now_ms: u64) -> Option<GitCache>
-    fn set_git_cache(move c: GitCache)
+    fn set_git_cache(move c: GitCache, at_revision: u64)
     fn get_notes_index(root: str) -> Option<NotesIndex>
     fn set_notes_index(move idx: NotesIndex, at_revision: u64)
     fn try_acquire_job(kind: str) -> bool
@@ -153,11 +153,13 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
             }
         })
     }
-    fn invalidate_vault_cache() {
+    fn invalidate_and_bump_revision() -> u64 {
         std.sync.Shared.with_mutex(state, { mut s =>
             s.vault_cache = .None
             s.git_cache = .None
             s.notes_index = .None
+            s.revision += 1u64
+            s.revision
         })
     }
     fn get_cache_stats() -> VaultCacheStats {
@@ -178,8 +180,12 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
             }
         })
     }
-    fn set_git_cache(move c: GitCache) {
-        std.sync.Shared.with_mutex(state, { mut s => s.git_cache = .Some(move c) })
+    fn set_git_cache(move c: GitCache, at_revision: u64) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if s.revision == at_revision {
+                s.git_cache = .Some(move c)
+            }
+        })
     }
     fn get_notes_index(root: str) -> Option<NotesIndex> {
         std.sync.Shared.with_mutex(state, { mut s =>
@@ -232,9 +238,8 @@ pub layer StateStore.Shared(state: std.sync.Shared<std.sync.Mutex<ServerState>>)
 
 pub fn publish_vault_changed(reason: str) needs { StateStore, http.SseHub } {
     // Any vault mutation (local API write, git pull, Obsidian edit seen by the
-    // file watcher) drops the in-memory snapshot so the next read re-parses.
-    StateStore.invalidate_vault_cache()
-    let rev: u64 = StateStore.bump_revision()
+    // file watcher) drops the in-memory snapshot and bumps revision atomically.
+    let rev: u64 = StateStore.invalidate_and_bump_revision()
     let data: str = "{\"revision\":$rev,\"reason\":\"$reason\"}"
     let _sent: u64 = http.SseHub.publish(LIVE_TOPIC, http.SseFrame {
         event: "vault_changed",
@@ -613,13 +618,14 @@ priv fn build_snapshot() -> WorkspaceSnapshot needs { StateStore, std.sys.Fs, st
     let git: GitCache = match StateStore.get_git_cache(git_key, now_ms) {
         .Some(c) => c,
         .None => {
+            let rev_before: u64 = StateStore.get_revision()
             let fresh_git: GitCache = GitCache {
                 key: git_key.clone(),
                 at_ms: now_ms,
                 vault: inspect_git_status(cfg, sync),
                 obsidian: inspect_obsidian_git_status(cfg, obs_sync),
             }
-            StateStore.set_git_cache(fresh_git.clone())
+            StateStore.set_git_cache(fresh_git.clone(), rev_before)
             fresh_git
         },
     }
@@ -1728,7 +1734,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             let raw_q: str = std.text.from_utf8_lossy(req.query())
             let raw_path: str = extract_query_param(raw_q, "path")
             let (code, res): (u16, VaultEntryActionResponse) = delete_vault_entry(cfg, raw_path)
-            if res.ok {
+            if res.ok || code == 500u16 {
                 publish_vault_changed("vault_entry_deleted")
             }
             http.Response.json(code, res)

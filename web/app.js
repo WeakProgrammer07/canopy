@@ -583,8 +583,6 @@ function renderAll() {
   } else if (isNotes) {
     renderNotesView();
     if (!state.noteDirty) loadDailyNoteView(state.noteDate, { silent: true });
-  } else if (isVault) {
-    window.CanopyVault?.onActivate?.();
   } else if (isList) {
     renderCustomListView();
   } else if (isTimer) {
@@ -600,12 +598,19 @@ function updateHandwritingBodyClass() {
 }
 
 function setActiveView(view) {
+  const prevView = state.activeView;
+  if (prevView === 'notes' && view !== 'notes' && state.noteDirty) {
+    saveCurrentDailyNote({ silent: true });
+  }
   state.activeView = view;
   state.tagFilter = '';
   state.editingListItemId = '';
   if (drawerEl.open) closeMobileDrawer();
   updateHandwritingBodyClass();
   renderAll();
+  if (view === 'vault' && prevView !== 'vault') {
+    window.CanopyVault?.onActivate?.();
+  }
 }
 
 // =========================================================================
@@ -622,10 +627,6 @@ function renderSidebarAndNav() {
   }
   for (const btn of document.querySelectorAll('.tabbar-btn[data-nav]')) {
     btn.classList.toggle('is-active', btn.dataset.nav === state.activeView);
-  }
-  const listsTabBtn = document.getElementById('btn-mobile-drawer');
-  if (listsTabBtn) {
-    listsTabBtn.classList.toggle('is-active', state.activeView.startsWith('list:'));
   }
 
   const ul = document.getElementById('sidebar-lists');
@@ -2657,26 +2658,33 @@ async function loadDailyNoteView(iso, opts = {}) {
   }
 }
 
-async function saveCurrentDailyNote({ silent = false } = {}) {
+async function saveCurrentDailyNote({ silent = false, date = state.noteDate } = {}) {
   if (state.noteSaveTimer) {
     clearTimeout(state.noteSaveTimer);
     state.noteSaveTimer = null;
   }
+  const targetDate = date || state.noteDate;
   const content = document.getElementById('daily-note-editor').value;
   document.getElementById('notes-save-status').textContent = 'Saving...';
   try {
-    const saved = await api(`/api/notes/daily/${encodeURIComponent(state.noteDate)}`, {
+    const saved = await api(`/api/notes/daily/${encodeURIComponent(targetDate)}`, {
       method: 'PUT',
       body: JSON.stringify({ content }),
     });
-    state.currentNote = saved;
-    state.noteDirty = false;
-    document.getElementById('notes-save-status').textContent = 'Saved';
+    if (state.noteDate === targetDate) {
+      state.currentNote = saved;
+      if (document.getElementById('daily-note-editor').value === content) {
+        state.noteDirty = false;
+        document.getElementById('notes-save-status').textContent = 'Saved';
+      }
+    }
     state.notesIndex = await api('/api/notes/daily');
-    renderNotesView();
+    if (state.activeView === 'notes') renderNotesView();
     if (!silent) showToast(`Saved ${saved.rel_path}.`);
   } catch (err) {
-    document.getElementById('notes-save-status').textContent = 'Save failed';
+    if (state.noteDate === targetDate) {
+      document.getElementById('notes-save-status').textContent = 'Save failed';
+    }
     showToast(err.message, true);
   }
 }
@@ -2835,8 +2843,12 @@ function renderNotesView() {
   }
 }
 
-function openDailyNoteForDate(iso) {
-  state.noteDate = iso || todayPlainIso();
+async function openDailyNoteForDate(iso) {
+  const nextDate = iso || todayPlainIso();
+  if (state.noteDirty && state.noteDate && state.noteDate !== nextDate) {
+    await saveCurrentDailyNote({ silent: true, date: state.noteDate });
+  }
+  state.noteDate = nextDate;
   state.noteDirty = false;
   setActiveView('notes');
   loadDailyNoteView(state.noteDate);
@@ -3454,7 +3466,6 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('btn-mobile-drawer')?.addEventListener('click', openMobileDrawer);
   document.getElementById('btn-new-list').addEventListener('click', () => openListDialog(null));
   document.getElementById('btn-open-settings').addEventListener('click', openSettingsDialog);
   document.getElementById('mini-timer-pill').addEventListener('click', () => setActiveView('timer'));
@@ -3536,12 +3547,13 @@ function bindEvents() {
 
   const noteEditor = document.getElementById('daily-note-editor');
   noteEditor.addEventListener('input', () => {
+    const editedDate = state.noteDate;
     state.noteDirty = true;
     document.getElementById('notes-save-status').textContent = 'Unsaved...';
     if (state.noteSaveTimer) clearTimeout(state.noteSaveTimer);
     state.noteSaveTimer = setTimeout(() => {
-      if (state.noteDirty && state.activeView === 'notes') {
-        saveCurrentDailyNote({ silent: true });
+      if (state.noteDirty) {
+        saveCurrentDailyNote({ silent: true, date: editedDate });
       }
     }, 1200);
   });

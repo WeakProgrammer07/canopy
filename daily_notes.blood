@@ -94,7 +94,7 @@ priv fn should_skip_vault_dir(name: str) -> bool {
 }
 
 priv fn collect_vault_md_files(root: str, rel_prefix: str, mut out: Vec<str>, depth: u64) needs { std.sys.Fs } {
-    if depth > 6u64 || out.len() >= 1500u64 {
+    if depth > 8u64 || out.len() >= 3000u64 {
         return
     }
     let dir_path: str = if rel_prefix.is_empty() { root.clone() } else { std.path.join(root, rel_prefix) }
@@ -102,7 +102,7 @@ priv fn collect_vault_md_files(root: str, rel_prefix: str, mut out: Vec<str>, de
         std.sys.IoError { .. } => return,
     }
     for i in 0u64..entries.len() {
-        if out.len() >= 1500u64 {
+        if out.len() >= 3000u64 {
             return
         }
         let name: str = entries[i].name.clone()
@@ -115,7 +115,7 @@ priv fn collect_vault_md_files(root: str, rel_prefix: str, mut out: Vec<str>, de
                 collect_vault_md_files(root, rel, mut out, depth + 1u64)
             },
             std.sys.FileKind.File => {
-                if name.ends_with(".md") {
+                if std.text.ascii_lower_str(name).ends_with(".md") {
                     out.push(rel)
                 }
             },
@@ -125,7 +125,7 @@ priv fn collect_vault_md_files(root: str, rel_prefix: str, mut out: Vec<str>, de
 }
 
 priv fn strip_md_ext(path: str) -> str {
-    if path.ends_with(".md") && path.len() >= 3u64 {
+    if std.text.ascii_lower_str(path).ends_with(".md") && path.len() >= 3u64 {
         safe_slice(path, 0u64, path.len() - 3u64)
     } else {
         path.clone()

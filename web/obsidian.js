@@ -39,6 +39,7 @@
     content: '',
     dirty: false,
     saving: false,
+    openSeq: 0,
     saveTimer: null,
     previewTimer: null,
     searchTimer: null,
@@ -449,8 +450,10 @@
     // 9. Obsidian inline tags (#tag or #nested/tag)
     s = s.replace(/(^|[\s(])#([A-Za-z][A-Za-z0-9_/-]*)/g, '$1<span class="vault-tag">#$2</span>');
 
-    // 10. Restore stashed tokens
-    s = s.replace(/\u0000VT(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] ?? '');
+    // 10. Restore stashed tokens (loop to expand nested tokens, e.g. [`code`](url))
+    for (let pass = 0; pass < 6 && s.includes('\u0000VT'); pass += 1) {
+      s = s.replace(/\u0000VT(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] ?? '');
+    }
     return s;
   }
 
@@ -477,25 +480,56 @@
     if (!t.includes('|') || !t.includes('-')) return false;
     const cells = splitTableRow(t);
     if (cells.length === 0) return false;
-    return cells.every((c) => /^:?-{3,}:?$/.test(c.trim()));
+    return cells.every((c) => /^:?-{1,}:?$/.test(c.trim()));
   }
 
   function splitTableRow(line) {
     let t = line.trim();
     if (t.startsWith('|')) t = t.slice(1);
-    if (t.endsWith('|')) t = t.slice(0, -1);
+    if (t.endsWith('|') && !t.endsWith('\\|')) t = t.slice(0, -1);
     const cells = [];
     let cur = '';
     let inCode = false;
+    let inMath = false;
+    let wikiDepth = 0;
     for (let i = 0; i < t.length; i += 1) {
       const ch = t[i];
       if (ch === '\\' && i + 1 < t.length && t[i + 1] === '|') {
-        cur += '|';
+        cur += inMath ? '\\|' : '|';
         i += 1;
         continue;
       }
-      if (ch === '`') inCode = !inCode;
-      if (ch === '|' && !inCode) {
+      if (!inMath && ch === '`') {
+        inCode = !inCode;
+        cur += ch;
+        continue;
+      }
+      if (!inCode && ch === '$' && (i === 0 || t[i - 1] !== '\\')) {
+        if (t[i + 1] === '$') {
+          inMath = !inMath;
+          cur += '$$';
+          i += 1;
+          continue;
+        }
+        inMath = !inMath;
+        cur += ch;
+        continue;
+      }
+      if (!inCode && !inMath) {
+        if (ch === '[' && t[i + 1] === '[') {
+          wikiDepth += 1;
+          cur += '[[';
+          i += 1;
+          continue;
+        }
+        if (ch === ']' && t[i + 1] === ']' && wikiDepth > 0) {
+          wikiDepth -= 1;
+          cur += ']]';
+          i += 1;
+          continue;
+        }
+      }
+      if (ch === '|' && !inCode && !inMath && wikiDepth === 0) {
         cells.push(cur.trim());
         cur = '';
       } else {
@@ -504,6 +538,13 @@
     }
     cells.push(cur.trim());
     return cells;
+  }
+
+  function isDisplayMathBlockStart(trimmed) {
+    if (!trimmed.startsWith('$$')) return false;
+    if (trimmed === '$$') return true;
+    if (/^\$\$.*\$\$$/.test(trimmed)) return true;
+    return trimmed.indexOf('$$', 2) === -1;
   }
 
   function parseAlignments(sepLine) {
@@ -596,8 +637,8 @@
       }
 
       // Display LaTeX block $$...$$
-      if (trimmed.startsWith('$$')) {
-        if (trimmed.length > 4 && trimmed.endsWith('$$')) {
+      if (isDisplayMathBlockStart(trimmed)) {
+        if (trimmed.length >= 4 && trimmed.endsWith('$$')) {
           const expr = trimmed.slice(2, -2);
           out.push(`<div class="vault-math-block">${renderKatexSafe(expr, true)}</div>`);
           i += 1;
@@ -758,7 +799,7 @@
         const ct = cur.trim();
         if (!ct) break;
         if (/^(`{3,}|~{3,})/.test(ct)) break;
-        if (ct.startsWith('$$')) break;
+        if (isDisplayMathBlockStart(ct)) break;
         if (/^#{1,6}\s+/.test(ct)) break;
         if (/^(?:[-*_]\s*){3,}$/.test(ct)) break;
         if (ct.startsWith('>')) break;
@@ -1055,30 +1096,91 @@
     }
   }
 
-  async function openNote(relPath, headingAnchor = '') {
+  function clearActiveNoteState() {
+    if (vState.saveTimer) {
+      clearTimeout(vState.saveTimer);
+      vState.saveTimer = null;
+    }
+    if (vState.previewTimer) {
+      clearTimeout(vState.previewTimer);
+      vState.previewTimer = null;
+    }
+    vState.activePath = '';
+    vState.activeKind = '';
+    vState.currentNote = null;
+    vState.content = '';
+    vState.dirty = false;
+    saveLastNote('');
+    const editor = $('vault-editor');
+    if (editor) editor.value = '';
+    const reader = $('vault-reader');
+    if (reader) reader.innerHTML = '';
+    updateSaveStatus('');
+    renderWorkspaceVisibility();
+    renderBreadcrumb();
+  }
+
+  async function openNote(relPath, headingAnchor = '', { preserveScroll = false, isExternalReload = false } = {}) {
     const cleanPath = String(relPath || '').replace(/^\/+/, '');
     if (!cleanPath) return;
 
     // Flush pending save before switching
-    if (vState.dirty && vState.activePath && vState.activePath !== cleanPath) {
-      await saveCurrentNote({ silent: true });
+    if (!isExternalReload && vState.dirty && vState.activePath && vState.activePath !== cleanPath) {
+      const saved = await saveCurrentNote({ silent: true });
+      if (!saved) return;
     }
+
+    if (!isExternalReload && vState.previewTimer) {
+      clearTimeout(vState.previewTimer);
+      vState.previewTimer = null;
+    }
+
+    const reqSeq = ++vState.openSeq;
 
     try {
       const data = await vaultApi(`/api/vault/note?path=${encodeURIComponent(cleanPath)}`);
+      if (reqSeq !== vState.openSeq) return;
+
+      const editor = $('vault-editor');
+      if (isExternalReload) {
+        if (vState.activePath !== cleanPath || vState.activeKind !== 'note') return;
+        if (vState.dirty || vState.saving || (editor && document.activeElement === editor)) return;
+      }
+
       if (!data.exists) {
-        showVaultToast(`Note not found: ${cleanPath}`, true);
+        if (isExternalReload) {
+          clearActiveNoteState();
+          renderTree();
+          showVaultToast(`Note was removed: ${cleanPath}`);
+        } else {
+          showVaultToast(`Note not found: ${cleanPath}`, true);
+        }
         return;
       }
+
+      const incomingContent = data.content || '';
+      if (isExternalReload && incomingContent === vState.content) {
+        vState.currentNote = data;
+        renderInspectorOnly(vState.extractedHeadings || []);
+        return;
+      }
+
+      const rp = $('vault-reading-pane');
+      const prevScrollTop = preserveScroll && rp ? rp.scrollTop : 0;
+
+      if (vState.previewTimer) {
+        clearTimeout(vState.previewTimer);
+        vState.previewTimer = null;
+      }
+
       vState.activePath = data.path || cleanPath;
       vState.activeKind = 'note';
       vState.currentNote = data;
-      vState.content = data.content || '';
+      vState.content = incomingContent;
       vState.dirty = false;
       saveLastNote(vState.activePath);
       expandAncestors(vState.activePath);
 
-      const editor = $('vault-editor');
       if (editor) editor.value = vState.content;
 
       updateSaveStatus('Saved');
@@ -1089,19 +1191,29 @@
 
       if (headingAnchor) {
         requestAnimationFrame(() => scrollToHeading(headingAnchor));
-      } else {
-        const rp = $('vault-reading-pane');
-        if (rp) rp.scrollTop = 0;
+      } else if (preserveScroll && rp) {
+        rp.scrollTop = prevScrollTop;
+      } else if (rp) {
+        rp.scrollTop = 0;
       }
     } catch (err) {
-      showVaultToast(`Could not open note: ${err.message}`, true);
+      if (reqSeq !== vState.openSeq) return;
+      if (!isExternalReload) {
+        showVaultToast(`Could not open note: ${err.message}`, true);
+      }
     }
   }
 
-  function openAsset(node) {
-    if (vState.dirty && vState.activePath) {
-      saveCurrentNote({ silent: true });
+  async function openAsset(node) {
+    if (vState.dirty && vState.activePath && vState.activeKind === 'note') {
+      const saved = await saveCurrentNote({ silent: true });
+      if (!saved) return;
     }
+    if (vState.previewTimer) {
+      clearTimeout(vState.previewTimer);
+      vState.previewTimer = null;
+    }
+    vState.openSeq += 1;
     vState.activePath = node.path;
     vState.activeKind = 'asset';
     vState.currentNote = null;
@@ -1146,7 +1258,7 @@
   }
 
   async function saveCurrentNote({ silent = true } = {}) {
-    if (!vState.activePath || vState.activeKind !== 'note') return;
+    if (!vState.activePath || vState.activeKind !== 'note') return true;
     if (vState.saveTimer) {
       clearTimeout(vState.saveTimer);
       vState.saveTimer = null;
@@ -1174,9 +1286,11 @@
         renderInspectorOnly(vState.extractedHeadings || []);
       }
       if (!silent) showVaultToast('Note saved.');
+      return true;
     } catch (err) {
       updateSaveStatus('Save failed');
       showVaultToast(`Save failed: ${err.message}`, true);
+      return false;
     } finally {
       vState.saving = false;
     }
@@ -1257,14 +1371,16 @@
     if (!el) return;
     if (!vState.activePath) {
       el.textContent = 'No note selected';
+      el.removeAttribute('title');
       return;
     }
+    el.setAttribute('title', vState.activePath);
     const parts = vState.activePath.split('/');
     el.innerHTML = parts
       .map((seg, idx) => {
         const isLast = idx === parts.length - 1;
         const label = isLast && vState.activeKind === 'note' ? stripMdExt(seg) : seg;
-        return `<span class="vault-crumb-seg${isLast ? ' is-current' : ''}">${escapeHtml(label)}</span>`;
+        return `<span class="vault-crumb-seg${isLast ? ' is-current' : ' is-folder'}">${escapeHtml(label)}</span>`;
       })
       .join('<span class="vault-crumb-sep" aria-hidden="true">/</span>');
   }
@@ -1395,8 +1511,8 @@
     if (lineIdx < 0 || lineIdx >= lines.length) return;
     const orig = lines[lineIdx];
     const next = checked
-      ? orig.replace(/^(\s*(?:[-*+]|\d+[.)])\s+)\[ \]/, '$1[x]')
-      : orig.replace(/^(\s*(?:[-*+]|\d+[.)])\s+)\[[xX]\]/, '$1[ ]');
+      ? orig.replace(/^((?:\s*>\s*)*\s*(?:[-*+]|\d+[.)])\s+)\[ \]/, '$1[x]')
+      : orig.replace(/^((?:\s*>\s*)*\s*(?:[-*+]|\d+[.)])\s+)\[[xX]\]/, '$1[ ]');
     if (next === orig) return;
     lines[lineIdx] = next;
     editor.value = lines.join('\n');
@@ -1598,7 +1714,7 @@
       }
     }
 
-    const mod = e.metaKey || e.ctrlKey;
+    const mod = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
     if (mod && e.key.toLowerCase() === 's') {
       e.preventDefault();
       saveCurrentNote({ silent: false });
@@ -1614,7 +1730,7 @@
       wrapEditorSelection(editor, '*', '*');
       return;
     }
-    if (e.key === 'Tab' && !e.shiftKey && !mod) {
+    if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       const start = editor.selectionStart;
       const end = editor.selectionEnd;
@@ -1924,29 +2040,44 @@
     return window.innerWidth <= 960;
   }
 
+  function syncMobileBackdrop() {
+    const backdrop = $('vault-mobile-backdrop');
+    if (!backdrop) return;
+    const hasNote = vState.activeKind === 'note' && Boolean(vState.activePath);
+    const showOverlay = isNarrowVault() && (vState.mobileExplorerOpen || (vState.inspectorOpen && hasNote));
+    backdrop.hidden = !showOverlay;
+  }
+
   function applyExplorerUI() {
     const shell = $('vault-shell');
-    const backdrop = $('vault-mobile-backdrop');
     const toggleBtn = $('vault-btn-toggle-explorer');
     if (!shell) return;
 
     if (isNarrowVault()) {
       shell.classList.remove('is-explorer-collapsed');
       shell.classList.toggle('is-mobile-explorer-open', vState.mobileExplorerOpen);
-      if (backdrop) backdrop.hidden = !vState.mobileExplorerOpen;
       if (toggleBtn) toggleBtn.setAttribute('aria-expanded', vState.mobileExplorerOpen ? 'true' : 'false');
     } else {
       shell.classList.remove('is-mobile-explorer-open');
       shell.classList.toggle('is-explorer-collapsed', vState.explorerCollapsed);
-      if (backdrop) backdrop.hidden = true;
       if (toggleBtn) toggleBtn.setAttribute('aria-expanded', vState.explorerCollapsed ? 'false' : 'true');
     }
+    syncMobileBackdrop();
   }
 
   function closeMobileExplorer() {
-    if (!vState.mobileExplorerOpen) return;
-    vState.mobileExplorerOpen = false;
+    let changed = false;
+    if (vState.mobileExplorerOpen) {
+      vState.mobileExplorerOpen = false;
+      changed = true;
+    }
+    if (isNarrowVault() && vState.inspectorOpen) {
+      vState.inspectorOpen = false;
+      changed = true;
+    }
+    if (!changed) return;
     applyExplorerUI();
+    applyInspectorUI();
   }
 
   function applyInspectorUI() {
@@ -1960,6 +2091,7 @@
       toggleBtn.setAttribute('aria-pressed', shouldShow ? 'true' : 'false');
       toggleBtn.classList.toggle('is-active', shouldShow);
     }
+    syncMobileBackdrop();
   }
 
   // =========================================================================
@@ -1975,6 +2107,7 @@
     $('vault-btn-new-note')?.addEventListener('click', () => openCreateDialog('file', ''));
     $('vault-btn-new-folder')?.addEventListener('click', () => openCreateDialog('dir', ''));
     $('vault-btn-quick-switcher')?.addEventListener('click', openQuickSwitcher);
+    $('vault-btn-topbar-switcher')?.addEventListener('click', openQuickSwitcher);
     $('vault-btn-close-explorer')?.addEventListener('click', closeMobileExplorer);
     $('vault-mobile-backdrop')?.addEventListener('click', closeMobileExplorer);
 
@@ -2074,12 +2207,13 @@
       });
     }
 
-    const mobileMq = window.matchMedia('(max-width: 768px)');
+    const mobileMq = window.matchMedia('(max-width: 960px)');
     mobileMq.addEventListener?.('change', (ev) => {
       if (ev.matches && vState.inspectorOpen) {
         vState.inspectorOpen = false;
-        renderInspector();
       }
+      applyExplorerUI();
+      applyInspectorUI();
     });
 
     // Create form
@@ -2101,8 +2235,13 @@
         $('vault-rename-dialog').close();
         return;
       }
-      if (vState.dirty && vState.activePath === oldPath) {
-        await saveCurrentNote({ silent: true });
+      if (
+        vState.dirty &&
+        vState.activeKind === 'note' &&
+        (vState.activePath === oldPath || vState.activePath.startsWith(`${oldPath}/`))
+      ) {
+        const saved = await saveCurrentNote({ silent: true });
+        if (!saved) return;
       }
       try {
         const res = await vaultApi('/api/vault/rename', {
@@ -2114,15 +2253,27 @@
           return;
         }
         $('vault-rename-dialog').close();
+        const resolvedNewPath = res.new_path || newPath;
         const updatedCount = Number(res.updated_files || 0);
         showVaultToast(
           updatedCount > 0
-            ? `Renamed to ${res.new_path || newPath} (${updatedCount} file${updatedCount === 1 ? '' : 's'} updated).`
-            : `Renamed to ${res.new_path || newPath}.`
+            ? `Renamed to ${resolvedNewPath} (${updatedCount} file${updatedCount === 1 ? '' : 's'} updated).`
+            : `Renamed to ${resolvedNewPath}.`
         );
         await loadTree({ silent: true });
-        if (vState.activePath === oldPath) {
-          await openNote(res.new_path || newPath);
+        const wasExact = vState.activePath === oldPath;
+        const wasChild = vState.activePath.startsWith(`${oldPath}/`);
+        if (wasExact || wasChild) {
+          const nextActivePath = wasExact
+            ? resolvedNewPath
+            : `${resolvedNewPath}${vState.activePath.slice(oldPath.length)}`;
+          vState.activePath = nextActivePath;
+          if (nextActivePath.toLowerCase().endsWith('.md')) {
+            await openNote(nextActivePath);
+          } else {
+            const name = nextActivePath.split('/').pop() || nextActivePath;
+            await openAsset({ path: nextActivePath, name, ext: extOf(nextActivePath) });
+          }
         }
       } catch (err) {
         showVaultToast(err.message, true);
@@ -2143,14 +2294,7 @@
           return;
         }
         if (vState.activePath === target.path || vState.activePath.startsWith(`${target.path}/`)) {
-          vState.activePath = '';
-          vState.activeKind = '';
-          vState.currentNote = null;
-          vState.content = '';
-          vState.dirty = false;
-          saveLastNote('');
-          renderWorkspaceVisibility();
-          renderBreadcrumb();
+          clearActiveNoteState();
         }
         await loadTree({ silent: true });
         showVaultToast(`Deleted ${target.path}.`);
@@ -2165,6 +2309,7 @@
     document.addEventListener('keydown', (e) => {
       if (!isVaultViewVisible()) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'o') {
+        if (e.shiftKey || e.altKey || document.querySelector('dialog[open]')) return;
         e.preventDefault();
         openQuickSwitcher();
       }
@@ -2209,7 +2354,7 @@
       const activeEl = document.activeElement;
       const isTyping = activeEl && activeEl.id === 'vault-editor';
       if (vState.activePath && vState.activeKind === 'note' && !vState.dirty && !vState.saving && !isTyping) {
-        await openNote(vState.activePath);
+        await openNote(vState.activePath, '', { preserveScroll: true, isExternalReload: true });
       }
     },
 

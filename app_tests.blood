@@ -1366,9 +1366,12 @@ test "daily note backlink index is cached and invalidates on vault changes" {
 test "vault path validation, headings extraction, and wikilink rewriting" {
     // Path validation
     assert validate_vault_rel_path("Notes/CMPT 225/Lecture 1.md") == .Some("Notes/CMPT 225/Lecture 1.md")
+    assert validate_vault_rel_path("Notes/draft..v2.md") == .Some("Notes/draft..v2.md")
+    assert validate_vault_md_path("draft..v2.md") == .Some("draft..v2.md")
     assert validate_vault_rel_path("/etc/passwd") is .None
     assert validate_vault_rel_path("../secret.md") is .None
     assert validate_vault_rel_path("Notes/../secret.md") is .None
+    assert validate_vault_rel_path("Notes/..hidden.md") is .None
     assert validate_vault_rel_path(".git/config") is .None
     assert validate_vault_rel_path("Notes/.obsidian/app.json") is .None
     assert validate_vault_rel_path("a\\b.md") is .None
@@ -1659,6 +1662,118 @@ test "vault HTTP API: tree, note, save, create, rename with wikilinks, delete, s
             assert http.call(http.Method.Delete, "/api/vault/entry?path=").status == 400u16
             assert http.call(http.Method.Delete, "/api/vault/entry?path=.git").status == 400u16
             assert http.call(http.Method.Delete, "/api/vault/entry?path=../obsidian").status == 400u16
+        }
+    }
+}
+
+test "vault backend audit fixes: consecutive dots, folder self-rename, duplicate basename links, search .md, symlink safety" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-audit-fix-")?
+        defer { tmp.close() ?? () }
+
+        let repo_dir: str = std.path.join(tmp.path(), "vault")
+        let outside_dir: str = std.path.join(tmp.path(), "outside")
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, "FolderA"))?
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, "FolderB"))?
+        std.sys.Fs.make_dir_all(outside_dir)?
+        std.sys.write_text(std.path.join(outside_dir, "secret.md"), "# Top Secret\n")?
+
+        // Create two notes sharing basename "Note", plus a linker referencing both bare [[Note]] and [[FolderA/Note]]
+        std.sys.write_text(std.path.join(repo_dir, "FolderA/Note.md"), "# Note A\n")?
+        std.sys.write_text(std.path.join(repo_dir, "FolderB/Note.md"), "# Note B\n")?
+        std.sys.write_text(
+            std.path.join(repo_dir, "Index.md"),
+            "Links: [[Note]] and [[FolderA/Note|PathLink]] and [[FolderB/Note]].\n",
+        )?
+        std.sys.write_text(std.path.join(repo_dir, "draft..v2.md"), "# Consecutive Dots\n")?
+
+        // Create a symlink inside the vault pointing to the outside directory
+        let symlink_path: str = std.path.join(repo_dir, "EscapeLink")
+        let _sym: Result<(), std.sys.IoError> = try std.sys.Fs.symlink(outside_dir, symlink_path)
+
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            obsidian_repo_path: repo_dir.clone(),
+            daily_notes_folder: "Daily",
+        }
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: std.path.join(tmp.path(), "web"),
+            config: cfg,
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide { StateStore.Shared(s2), GcalTransport.Live(temp_base_dir()), MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+            // 1. Consecutive-dot filename loads via API
+            let r_dots: http.Response = http.call(http.Method.Get, "/api/vault/note?path=draft..v2.md")
+            assert r_dots.status == 200u16
+
+            // 2. Folder rename into itself is rejected with 400 (and does not create subdirs)
+            let r_self: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/rename",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultRenameRequest {
+                    old_path: "FolderA",
+                    new_path: "FolderA/Nested/Sub",
+                    update_links: true,
+                }),
+            )
+            assert r_self.status == 400u16
+            assert !std.sys.Fs.exists(std.path.join(repo_dir, "FolderA/Nested"))?
+
+            // 3. Duplicate-basename rename rewrites [[FolderA/Note]] but does NOT corrupt bare [[Note]]
+            let r_dup_ren: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/rename",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultRenameRequest {
+                    old_path: "FolderA/Note.md",
+                    new_path: "FolderA/NoteRenamed.md",
+                    update_links: true,
+                }),
+            )
+            assert r_dup_ren.status == 200u16
+            let r_idx: http.Response = http.call(http.Method.Get, "/api/vault/note?path=Index.md")
+            assert r_idx.status == 200u16
+            let idx_note: VaultNoteResponse = std.json.decode<VaultNoteResponse>(r_idx.body.as_bytes().to_str()?)?
+            assert idx_note.content.contains("[[Note]]")
+            assert idx_note.content.contains("[[FolderA/NoteRenamed|PathLink]]")
+            assert idx_note.content.contains("[[FolderB/Note]]")
+
+            // 4. Folder rename with update_links rewrites path-qualified wikilinks
+            let r_dir_ren: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/rename",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultRenameRequest {
+                    old_path: "FolderA",
+                    new_path: "ArchiveA",
+                    update_links: true,
+                }),
+            )
+            assert r_dir_ren.status == 200u16
+            let r_idx2: http.Response = http.call(http.Method.Get, "/api/vault/note?path=Index.md")
+            let idx_note2: VaultNoteResponse = std.json.decode<VaultNoteResponse>(r_idx2.body.as_bytes().to_str()?)?
+            assert idx_note2.content.contains("[[ArchiveA/NoteRenamed|PathLink]]")
+
+            // 5. Search for "md" does NOT match files solely by their .md extension
+            let r_md: http.Response = http.call(http.Method.Get, "/api/vault/search?q=md")
+            assert r_md.status == 200u16
+            let md_res: VaultSearchResponse = std.json.decode<VaultSearchResponse>(r_md.body.as_bytes().to_str()?)?
+            assert md_res.results.len() == 0u64
+
+            // 6. Symlink escape blocked on read, and deleting symlink unlinks only the symlink
+            if _sym is .Ok(_) {
+                assert http.call(http.Method.Get, "/api/vault/note?path=EscapeLink/secret.md").status == 404u16
+                let r_del_sym: http.Response = http.call(http.Method.Delete, "/api/vault/entry?path=EscapeLink")
+                assert r_del_sym.status == 200u16
+                assert std.sys.Fs.exists(std.path.join(outside_dir, "secret.md"))?
+            }
         }
     }
 }
