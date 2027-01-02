@@ -4,115 +4,30 @@
    Tasks (`tasks.md`) are strictly separate from Custom Lists (`lists/*.md`)
    ========================================================================= */
 
-// =========================================================================
-// Location-agnostic PlainDate helpers (uses Temporal.PlainDate when native)
-// =========================================================================
+import {
+  pad2,
+  daysInMonth,
+  parsePlainDate,
+  formatPlainDate,
+  todayPlainIso,
+  addDaysIso,
+  addMonthsIso,
+  weekdayOfIso,
+  MONTH_NAMES,
+  WEEKDAY_SHORT,
+  WEEKDAY_LONG,
+  formatHumanDate,
+  formatShortDate,
+} from './js/dates.js?v=35';
 
-const hasNativeTemporal = typeof globalThis.Temporal !== 'undefined' && typeof globalThis.Temporal.PlainDate === 'function';
-
-function pad2(n) {
-  return String(n).padStart(2, '0');
-}
-
-function isLeapYear(y) {
-  return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-}
-
-function daysInMonth(y, m) {
-  if (m === 2) return isLeapYear(y) ? 29 : 28;
-  if ([4, 6, 9, 11].includes(m)) return 30;
-  return 31;
-}
-
-function parsePlainDate(iso) {
-  if (!iso || typeof iso !== 'string') return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
-  if (!m) return null;
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
-  return { year, month, day };
-}
-
-function formatPlainDate(d) {
-  return `${String(d.year).padStart(4, '0')}-${pad2(d.month)}-${pad2(d.day)}`;
-}
-
-function todayPlainIso() {
-  if (hasNativeTemporal) {
-    return globalThis.Temporal.Now.plainDateISO().toString();
-  }
-  const now = new Date();
-  return formatPlainDate({
-    year: now.getFullYear(),
-    month: now.getMonth() + 1,
-    day: now.getDate(),
-  });
-}
-
-function addDaysIso(iso, delta) {
-  if (hasNativeTemporal) {
-    return globalThis.Temporal.PlainDate.from(iso).add({ days: delta }).toString();
-  }
-  const d = parsePlainDate(iso);
-  if (!d) return iso;
-  let { year, month, day } = d;
-  day += delta;
-  while (day > daysInMonth(year, month)) {
-    day -= daysInMonth(year, month);
-    month += 1;
-    if (month > 12) { month = 1; year += 1; }
-  }
-  while (day < 1) {
-    month -= 1;
-    if (month < 1) { month = 12; year -= 1; }
-    day += daysInMonth(year, month);
-  }
-  return formatPlainDate({ year, month, day });
-}
-
-function addMonthsIso(iso, delta) {
-  if (hasNativeTemporal) {
-    return globalThis.Temporal.PlainDate.from(iso).add({ months: delta }).toString();
-  }
-  const d = parsePlainDate(iso);
-  if (!d) return iso;
-  const totalMonths = d.year * 12 + (d.month - 1) + delta;
-  const year = Math.floor(totalMonths / 12);
-  const month = ((totalMonths % 12) + 12) % 12 + 1;
-  const day = Math.min(d.day, daysInMonth(year, month));
-  return formatPlainDate({ year, month, day });
-}
-
-function weekdayOfIso(iso) {
-  if (hasNativeTemporal) {
-    const dow = globalThis.Temporal.PlainDate.from(iso).dayOfWeek;
-    return dow === 7 ? 0 : dow;
-  }
-  const d = parsePlainDate(iso);
-  if (!d) return 0;
-  const t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-  let y = d.year;
-  if (d.month < 3) y -= 1;
-  return (y + Math.floor(y / 4) - Math.floor(y / 100) + Math.floor(y / 400) + t[d.month - 1] + d.day) % 7;
-}
-
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const WEEKDAY_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-function formatHumanDate(iso) {
-  const d = parsePlainDate(iso);
-  if (!d) return iso;
-  return `${WEEKDAY_LONG[weekdayOfIso(iso)]}, ${MONTH_NAMES[d.month - 1].slice(0, 3)} ${d.day}`;
-}
-
-function formatShortDate(iso) {
-  const d = parsePlainDate(iso);
-  if (!d) return iso;
-  return `${MONTH_NAMES[d.month - 1].slice(0, 3)} ${d.day}`;
-}
+import {
+  api,
+  showToast,
+  loadCachedState,
+  saveCachedState,
+  loadStylesheetOnce,
+  loadScriptOnce,
+} from './js/api.js?v=35';
 
 // =========================================================================
 // State
@@ -186,41 +101,6 @@ const state = {
 
 const PRIORITY_RANK = { urgent: 4, high: 3, medium: 2, low: 1, none: 0 };
 const RING_CIRCUMFERENCE = 2 * Math.PI * 98;
-
-// =========================================================================
-// API & Toast
-// =========================================================================
-
-async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
-  const text = await res.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch (_) {
-    data = { message: text };
-  }
-  if (!res.ok) {
-    const msg = (data && (data.message || data.stderr || data.error)) || `Request failed (${res.status})`;
-    const err = new Error(msg);
-    err.data = data;
-    err.status = res.status;
-    throw err;
-  }
-  return data;
-}
-
-function showToast(message, isError = false) {
-  const region = document.getElementById('toast-region');
-  const el = document.createElement('div');
-  el.className = isError ? 'toast is-error' : 'toast';
-  el.textContent = message;
-  region.appendChild(el);
-  setTimeout(() => el.remove(), isError ? 4800 : 2800);
-}
 
 // =========================================================================
 // Theme (Modern Web Guidance dark-mode-toggle)
@@ -521,64 +401,17 @@ function capitalize(s) {
 // Refresh & Render
 // =========================================================================
 
-const STATE_CACHE_KEY = 'canopy-state-cache';
 let vaultAssetsPromise = null;
-
-function loadCachedState() {
-  try {
-    const raw = localStorage.getItem(STATE_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && Array.isArray(parsed.events) && Array.isArray(parsed.tasks)) {
-      return parsed;
-    }
-  } catch (_) {}
-  return null;
-}
-
-function saveCachedState(snapshot) {
-  try {
-    if (snapshot) localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(snapshot));
-  } catch (_) {}
-}
-
-function loadStylesheetOnce(href) {
-  if (document.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;
-  const link = document.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = href;
-  document.head.appendChild(link);
-}
-
-function loadScriptOnce(src) {
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${src}"]`);
-    if (existing) {
-      if (existing.dataset.loaded === '1') resolve();
-      else {
-        existing.addEventListener('load', () => resolve(), { once: true });
-        existing.addEventListener('error', reject, { once: true });
-      }
-      return;
-    }
-    const s = document.createElement('script');
-    s.src = src;
-    s.async = false;
-    s.addEventListener('load', () => { s.dataset.loaded = '1'; resolve(); }, { once: true });
-    s.addEventListener('error', reject, { once: true });
-    document.body.appendChild(s);
-  });
-}
 
 function ensureVaultAssetsLoaded() {
   if (window.CanopyVault) return Promise.resolve();
   if (vaultAssetsPromise) return vaultAssetsPromise;
   loadStylesheetOnce('/vendor/katex/katex.min.css');
-  loadStylesheetOnce('/vault.css?v=34');
+  loadStylesheetOnce('/vault.css?v=35');
   vaultAssetsPromise = (async () => {
     await loadScriptOnce('/vendor/katex/katex.min.js');
     await loadScriptOnce('/vendor/cm6/cm6.bundle.js');
-    await loadScriptOnce('/obsidian.js?v=34');
+    await loadScriptOnce('/obsidian.js?v=35');
   })().catch((err) => {
     vaultAssetsPromise = null;
     console.warn('Could not load Vault assets:', err);
@@ -591,7 +424,7 @@ function ensureThemeCardsRendered() {
   const container = document.getElementById('palette-selector');
   if (!container || container.dataset.rendered === '1') return Promise.resolve();
   if (themeCardsPromise) return themeCardsPromise;
-  themeCardsPromise = import('./themes.js?v=34')
+  themeCardsPromise = import('./themes.js?v=35')
     .then(({ renderThemeCards }) => {
       renderThemeCards(container, getStoredPalette(), (id) => applyPalette(id));
       updateThemeControlsUI();
