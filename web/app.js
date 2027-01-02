@@ -574,15 +574,33 @@ function ensureVaultAssetsLoaded() {
   if (window.CanopyVault) return Promise.resolve();
   if (vaultAssetsPromise) return vaultAssetsPromise;
   loadStylesheetOnce('/vendor/katex/katex.min.css');
+  loadStylesheetOnce('/vault.css?v=34');
   vaultAssetsPromise = (async () => {
     await loadScriptOnce('/vendor/katex/katex.min.js');
     await loadScriptOnce('/vendor/cm6/cm6.bundle.js');
-    await loadScriptOnce('/obsidian.js?v=29');
+    await loadScriptOnce('/obsidian.js?v=34');
   })().catch((err) => {
     vaultAssetsPromise = null;
     console.warn('Could not load Vault assets:', err);
   });
   return vaultAssetsPromise;
+}
+
+let themeCardsPromise = null;
+function ensureThemeCardsRendered() {
+  const container = document.getElementById('palette-selector');
+  if (!container || container.dataset.rendered === '1') return Promise.resolve();
+  if (themeCardsPromise) return themeCardsPromise;
+  themeCardsPromise = import('./themes.js?v=34')
+    .then(({ renderThemeCards }) => {
+      renderThemeCards(container, getStoredPalette(), (id) => applyPalette(id));
+      updateThemeControlsUI();
+    })
+    .catch((err) => {
+      themeCardsPromise = null;
+      console.warn('Could not load themes module:', err);
+    });
+  return themeCardsPromise;
 }
 
 async function refreshState() {
@@ -2552,6 +2570,7 @@ function setSettingsTab(tab) {
   const themesPanel = document.getElementById('panel-settings-themes');
   if (generalPanel) generalPanel.hidden = target !== 'general';
   if (themesPanel) themesPanel.hidden = target !== 'themes';
+  if (target === 'themes') ensureThemeCardsRendered();
   const dialog = document.getElementById('settings-dialog');
   if (dialog) dialog.scrollTop = 0;
 }
@@ -4103,12 +4122,6 @@ function bindEvents() {
   for (const r of document.querySelectorAll('#theme-selector input[name="theme"]')) {
     r.addEventListener('change', () => {
       if (r.checked) setThemePreference(r.value);
-    });
-  }
-
-  for (const r of document.querySelectorAll('#palette-selector input[name="palette"]')) {
-    r.addEventListener('change', () => {
-      if (r.checked) applyPalette(r.value);
     });
   }
 

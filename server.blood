@@ -1002,6 +1002,8 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Get, "/vendor/katex/{file}", 6u32)?
     b.add(http.Method.Get, "/vendor/katex/fonts/{file}", 7u32)?
     b.add(http.Method.Get, "/vendor/cm6/{file}", 9u32)?
+    b.add(http.Method.Get, "/vault.css", 110u32)?
+    b.add(http.Method.Get, "/themes.js", 111u32)?
 
     // Workspace state & config
     b.add(http.Method.Get, "/api/state", 10u32)?
@@ -1088,6 +1090,8 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
         3u32 => serve_static_file(web_dir, "app.js", "application/javascript; charset=utf-8"),
         4u32 => serve_static_file(web_dir, "favicon.svg", "image/svg+xml"),
         8u32 => serve_static_file(web_dir, "obsidian.js", "application/javascript; charset=utf-8"),
+        110u32 => serve_static_file(web_dir, "vault.css", "text/css; charset=utf-8"),
+        111u32 => serve_static_file(web_dir, "themes.js", "application/javascript; charset=utf-8"),
         6u32 => {
             let file: str = url_decode_path_segment(req.param(0u64) ?? "")
             if !is_safe_katex_asset(file) {
