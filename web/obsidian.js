@@ -31,7 +31,8 @@
     explorerCollapsed: false,
     mobileExplorerOpen: false,
     inspectorOpen: loadInspectorPref(),
-    mode: loadModePref(), // 'edit' | 'split' | 'reading'
+    mode: loadModePref(), // 'live' | 'source'
+    liveEdit: null, // { start, end, isAppend, blockEl, textarea }
 
     activePath: '',
     activeKind: '', // 'note' | 'asset'
@@ -78,9 +79,10 @@
   function loadModePref() {
     try {
       const m = localStorage.getItem(STORAGE_MODE);
-      if (m === 'edit' || m === 'split' || m === 'reading') return m;
+      if (m === 'live' || m === 'source') return m;
+      if (m === 'edit') return 'source';
     } catch (_) {}
-    return 'reading';
+    return 'live';
   }
 
   function saveModePref(mode) {
@@ -572,8 +574,16 @@
     return `<details class="vault-frontmatter"><summary class="vault-frontmatter-summary">Properties</summary><div class="vault-fm-grid">${rows.join('')}</div></details>`;
   }
 
-  function renderBlocks(lines, lineOffset, slugCounts, extractedHeadings) {
+  function renderBlocks(lines, lineOffset, slugCounts, extractedHeadings, wrapLiveBlocks = false) {
     const out = [];
+    const emit = (html, startIdx, endIdx) => {
+      if (!html) return;
+      if (wrapLiveBlocks) {
+        out.push(`<div class="vault-live-block" data-line-start="${lineOffset + startIdx}" data-line-end="${lineOffset + endIdx}">${html}</div>`);
+      } else {
+        out.push(html);
+      }
+    };
     let i = 0;
 
     // YAML Frontmatter only at document top (lineOffset === 0)
@@ -587,7 +597,7 @@
       }
       if (endIdx > 0) {
         const fmHtml = renderFrontmatterHtml(lines.slice(1, endIdx));
-        if (fmHtml) out.push(fmHtml);
+        if (fmHtml) emit(fmHtml, 0, endIdx + 1);
         i = endIdx + 1;
       }
     }
@@ -601,6 +611,8 @@
         i += 1;
         continue;
       }
+
+      const blockStart = i;
 
       // Fenced code block ``` or ~~~
       const fenceMatch = /^(`{3,}|~{3,})\s*([^\s`]*)/.exec(trimmed);
@@ -621,16 +633,18 @@
         }
         const codeText = codeLines.join('\n');
         if (lang === 'embed') {
-          out.push(renderEmbedCodeCard(codeText));
+          emit(renderEmbedCodeCard(codeText), blockStart, i);
         } else {
-          out.push(
+          emit(
             `<div class="vault-code-block">` +
               `<div class="vault-code-head">` +
                 `<span class="vault-code-lang">${escapeHtml(lang || 'text')}</span>` +
                 `<button type="button" class="vault-code-copy" data-copy-code="1">Copy</button>` +
               `</div>` +
               `<pre><code>${escapeHtml(codeText)}</code></pre>` +
-            `</div>`
+            `</div>`,
+            blockStart,
+            i,
           );
         }
         continue;
@@ -640,8 +654,8 @@
       if (isDisplayMathBlockStart(trimmed)) {
         if (trimmed.length >= 4 && trimmed.endsWith('$$')) {
           const expr = trimmed.slice(2, -2);
-          out.push(`<div class="vault-math-block">${renderKatexSafe(expr, true)}</div>`);
           i += 1;
+          emit(`<div class="vault-math-block">${renderKatexSafe(expr, true)}</div>`, blockStart, i);
           continue;
         }
         const mathLines = [];
@@ -662,7 +676,7 @@
           mathLines.push(lines[i]);
           i += 1;
         }
-        out.push(`<div class="vault-math-block">${renderKatexSafe(mathLines.join('\n'), true)}</div>`);
+        emit(`<div class="vault-math-block">${renderKatexSafe(mathLines.join('\n'), true)}</div>`, blockStart, i);
         continue;
       }
 
@@ -678,15 +692,15 @@
         if (extractedHeadings) {
           extractedHeadings.push({ level, text: rawText, slug: finalSlug });
         }
-        out.push(`<h${level} id="h-${escapeAttr(finalSlug)}" class="vault-h vault-h${level}">${renderInline(rawText)}</h${level}>`);
         i += 1;
+        emit(`<h${level} id="h-${escapeAttr(finalSlug)}" class="vault-h vault-h${level}">${renderInline(rawText)}</h${level}>`, blockStart, i);
         continue;
       }
 
       // Horizontal rule
       if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
-        out.push('<hr class="vault-hr">');
         i += 1;
+        emit('<hr class="vault-hr">', blockStart, i);
         continue;
       }
 
@@ -706,30 +720,34 @@
           const customTitle = (calloutMatch[3] || '').trim();
           const titleText = customTitle || (rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase());
           const cat = calloutCategory(rawType);
-          const bodyHtml = renderBlocks(quoteLines.slice(1), lineOffset + quoteStart + 1, slugCounts, null);
+          const bodyHtml = renderBlocks(quoteLines.slice(1), lineOffset + quoteStart + 1, slugCounts, null, false);
           const iconSvg = calloutIconSvg(cat);
 
           if (fold === '+' || fold === '-') {
             const openAttr = fold === '+' ? ' open' : '';
-            out.push(
+            emit(
               `<details class="vault-callout vault-callout-${escapeAttr(cat)}"${openAttr}>` +
                 `<summary class="vault-callout-title">${iconSvg}<span>${renderInline(titleText)}</span>` +
                   `<svg class="vault-callout-chev" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
                 `</summary>` +
                 `<div class="vault-callout-body">${bodyHtml}</div>` +
-              `</details>`
+              `</details>`,
+              blockStart,
+              i,
             );
           } else {
-            out.push(
+            emit(
               `<div class="vault-callout vault-callout-${escapeAttr(cat)}">` +
                 `<div class="vault-callout-title">${iconSvg}<span>${renderInline(titleText)}</span></div>` +
                 (bodyHtml ? `<div class="vault-callout-body">${bodyHtml}</div>` : '') +
-              `</div>`
+              `</div>`,
+              blockStart,
+              i,
             );
           }
         } else {
-          const innerHtml = renderBlocks(quoteLines, lineOffset + quoteStart, slugCounts, null);
-          out.push(`<blockquote class="vault-blockquote">${innerHtml}</blockquote>`);
+          const innerHtml = renderBlocks(quoteLines, lineOffset + quoteStart, slugCounts, null, false);
+          emit(`<blockquote class="vault-blockquote">${innerHtml}</blockquote>`, blockStart, i);
         }
         continue;
       }
@@ -755,10 +773,12 @@
             return `<tr>${tds}</tr>`;
           })
           .join('');
-        out.push(
+        emit(
           `<div class="vault-table-wrap" tabindex="0" role="region" aria-label="Table">` +
             `<table class="vault-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table>` +
-          `</div>`
+          `</div>`,
+          blockStart,
+          i,
         );
         continue;
       }
@@ -788,7 +808,7 @@
           });
           i += 1;
         }
-        out.push(renderNestedList(listItems));
+        emit(renderNestedList(listItems), blockStart, i);
         continue;
       }
 
@@ -809,7 +829,7 @@
         i += 1;
       }
       if (paraLines.length > 0) {
-        out.push(`<p>${paraLines.map((pl) => renderInline(pl)).join('<br>')}</p>`);
+        emit(`<p>${paraLines.map((pl) => renderInline(pl)).join('<br>')}</p>`, blockStart, i);
       } else {
         i += 1;
       }
@@ -877,7 +897,7 @@
     const lines = String(mdText || '').replace(/\r\n/g, '\n').split('\n');
     const slugCounts = new Map();
     const extractedHeadings = [];
-    const html = renderBlocks(lines, 0, slugCounts, extractedHeadings);
+    const html = renderBlocks(lines, 0, slugCounts, extractedHeadings, true);
     return { html, extractedHeadings };
   }
 
@@ -1319,10 +1339,7 @@
   // =========================================================================
 
   function effectiveMode() {
-    if (vState.mode === 'split' && window.innerWidth <= 900) {
-      return 'edit';
-    }
-    return vState.mode;
+    return vState.mode === 'source' ? 'source' : 'live';
   }
 
   function applyModeUI() {
@@ -1331,20 +1348,23 @@
     if (container) container.dataset.mode = eff;
 
     for (const btn of document.querySelectorAll('[data-vault-mode]')) {
-      const active = btn.dataset.vaultMode === vState.mode;
+      const active = btn.dataset.vaultMode === eff;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
 
-    if (eff === 'reading' || eff === 'split') {
+    if (eff === 'live') {
+      vState.liveEdit = null;
       renderReaderAndInspector();
+    } else {
+      vState.liveEdit = null;
     }
   }
 
   function setMode(nextMode) {
-    if (!['edit', 'split', 'reading'].includes(nextMode)) return;
-    vState.mode = nextMode;
-    saveModePref(nextMode);
+    const normalized = nextMode === 'source' || nextMode === 'edit' ? 'source' : 'live';
+    vState.mode = normalized;
+    saveModePref(normalized);
     applyModeUI();
   }
 
@@ -1393,7 +1413,8 @@
     const { html, extractedHeadings } = renderMarkdownDocument(text);
     vState.extractedHeadings = extractedHeadings;
 
-    reader.innerHTML = html || '<p class="vault-reader-empty">Empty note. Switch to Edit to start writing.</p>';
+    reader.innerHTML = (html || '<p class="vault-reader-empty">Empty note. Click anywhere here to start writing.</p>') +
+      '<div class="vault-live-append" data-live-append="1" title="Click to add text"></div>';
     renderInspectorOnly(extractedHeadings);
   }
 
@@ -1416,7 +1437,7 @@
           btn.style.setProperty('--h-level', String(Math.max(1, Math.min(6, h.level || 1))));
           btn.textContent = h.text || '';
           btn.addEventListener('click', () => {
-            if (effectiveMode() === 'edit') setMode('reading');
+            if (effectiveMode() === 'source') setMode('live');
             requestAnimationFrame(() => scrollToHeading(h.slug || h.text));
           });
           outlineEl.appendChild(btn);
@@ -1562,7 +1583,212 @@
         const defaultName = target.toLowerCase().endsWith('.md') ? target : `${target}.md`;
         openCreateDialog('file', defaultName);
       }
+      return;
     }
+
+    // 3. Do not hijack interactive elements or active text selections
+    if (e.target.closest('a, input, button, summary, textarea, .vault-live-textarea')) return;
+    if (window.getSelection && window.getSelection().toString().length > 0) return;
+
+    // 4. Live Preview: click any rendered block (or empty bottom space) to edit inline
+    if (effectiveMode() !== 'live' || vState.activeKind !== 'note' || !vState.activePath) return;
+
+    const blockEl = e.target.closest('.vault-live-block');
+    if (blockEl) {
+      openLiveBlockEditor(blockEl, false);
+      return;
+    }
+    if (e.target.closest('.vault-live-append, .vault-reader-empty')) {
+      openLiveAppendEditor();
+    }
+  }
+
+  function autoSizeTextarea(ta) {
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.max(28, ta.scrollHeight)}px`;
+  }
+
+  function commitLiveBlockEditor(rerender = true) {
+    const cur = vState.liveEdit;
+    if (!cur) return;
+    vState.liveEdit = null;
+    if (rerender && effectiveMode() === 'live' && vState.activeKind === 'note') {
+      const rp = $('vault-reading-pane');
+      const prevScroll = rp ? rp.scrollTop : 0;
+      renderReaderAndInspector();
+      if (rp) rp.scrollTop = prevScroll;
+    }
+  }
+
+  function spliceEditorLines(start, end, replacementText, isAppend) {
+    const editor = $('vault-editor');
+    if (!editor) return { start, end };
+    const raw = editor.value.replace(/\r\n/g, '\n');
+    const newLines = replacementText.replace(/\r\n/g, '\n').split('\n');
+    if (isAppend) {
+      const trimmedExisting = raw.replace(/\n+$/, '');
+      const joined = trimmedExisting ? `${trimmedExisting}\n\n${newLines.join('\n')}` : newLines.join('\n');
+      editor.value = joined;
+      vState.content = joined;
+      const all = joined.split('\n');
+      return { start: Math.max(0, all.length - newLines.length), end: all.length };
+    }
+    const lines = raw.split('\n');
+    const safeStart = Math.max(0, Math.min(start, lines.length));
+    const safeEnd = Math.max(safeStart, Math.min(end, lines.length));
+    lines.splice(safeStart, safeEnd - safeStart, ...newLines);
+    const joined = lines.join('\n');
+    editor.value = joined;
+    vState.content = joined;
+    return { start: safeStart, end: safeStart + newLines.length };
+  }
+
+  function attachLiveTextareaEvents(ta, liveCtx) {
+    autoSizeTextarea(ta);
+    ta.addEventListener('input', () => {
+      autoSizeTextarea(ta);
+      const updated = spliceEditorLines(liveCtx.start, liveCtx.end, ta.value, liveCtx.isAppend);
+      liveCtx.start = updated.start;
+      liveCtx.end = updated.end;
+      liveCtx.isAppend = false;
+      vState.dirty = true;
+      updateSaveStatus('Unsaved');
+      scheduleAutosave();
+    });
+
+    ta.addEventListener('keydown', (e) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const plainMod = mod && !e.altKey && !e.shiftKey;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        commitLiveBlockEditor(true);
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const s = ta.selectionStart;
+        const en = ta.selectionEnd;
+        ta.value = `${ta.value.slice(0, s)}  ${ta.value.slice(en)}`;
+        ta.selectionStart = ta.selectionEnd = s + 2;
+        ta.dispatchEvent(new Event('input'));
+        return;
+      }
+      if (plainMod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveCurrentNote({ silent: false });
+        return;
+      }
+      if (plainMod && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        wrapEditorSelection(ta, '**', '**');
+        return;
+      }
+      if (plainMod && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        wrapEditorSelection(ta, '*', '*');
+        return;
+      }
+      if (e.key === 'ArrowUp' && !e.shiftKey && !mod && !e.altKey) {
+        const beforeCaret = ta.value.slice(0, ta.selectionStart);
+        if (!beforeCaret.includes('\n')) {
+          const allBlocks = Array.from(document.querySelectorAll('#vault-reader .vault-live-block'));
+          const idx = allBlocks.indexOf(liveCtx.blockEl);
+          if (idx > 0) {
+            e.preventDefault();
+            const prevStart = Number(allBlocks[idx - 1].dataset.lineStart);
+            commitLiveBlockEditor(true);
+            const target = document.querySelector(`#vault-reader .vault-live-block[data-line-start="${prevStart}"]`);
+            if (target) openLiveBlockEditor(target, true);
+          }
+        }
+        return;
+      }
+      if (e.key === 'ArrowDown' && !e.shiftKey && !mod && !e.altKey) {
+        const afterCaret = ta.value.slice(ta.selectionEnd);
+        if (!afterCaret.includes('\n')) {
+          const allBlocks = Array.from(document.querySelectorAll('#vault-reader .vault-live-block'));
+          const idx = allBlocks.indexOf(liveCtx.blockEl);
+          if (idx >= 0 && idx + 1 < allBlocks.length) {
+            e.preventDefault();
+            const nextStart = Number(allBlocks[idx + 1].dataset.lineStart);
+            commitLiveBlockEditor(true);
+            const target = document.querySelector(`#vault-reader .vault-live-block[data-line-start="${nextStart}"]`);
+            if (target) openLiveBlockEditor(target, false);
+          }
+        }
+      }
+    });
+
+    ta.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (vState.liveEdit === liveCtx && document.activeElement !== ta) {
+          commitLiveBlockEditor(true);
+        }
+      }, 120);
+    });
+  }
+
+  function openLiveBlockEditor(blockEl, caretAtEnd = false) {
+    if (!blockEl) return;
+    if (vState.liveEdit && vState.liveEdit.blockEl === blockEl) return;
+    if (vState.liveEdit) {
+      const targetStart = Number(blockEl.dataset.lineStart);
+      commitLiveBlockEditor(true);
+      blockEl = document.querySelector(`#vault-reader .vault-live-block[data-line-start="${targetStart}"]`);
+      if (!blockEl) return;
+    }
+
+    const editor = $('vault-editor');
+    if (!editor) return;
+    const start = Number(blockEl.dataset.lineStart);
+    const end = Number(blockEl.dataset.lineEnd);
+    if (!Number.isInteger(start) || !Number.isInteger(end)) return;
+
+    const lines = editor.value.replace(/\r\n/g, '\n').split('\n');
+    const blockText = lines.slice(start, end).join('\n');
+
+    blockEl.classList.add('is-editing');
+    blockEl.innerHTML = '';
+    const ta = document.createElement('textarea');
+    ta.className = 'vault-live-textarea';
+    ta.setAttribute('aria-label', 'Edit Markdown block');
+    ta.spellcheck = true;
+    ta.value = blockText;
+    blockEl.appendChild(ta);
+
+    const liveCtx = { start, end, isAppend: false, blockEl, textarea: ta };
+    vState.liveEdit = liveCtx;
+    attachLiveTextareaEvents(ta, liveCtx);
+    ta.focus();
+    const pos = caretAtEnd ? ta.value.length : ta.value.length;
+    ta.selectionStart = ta.selectionEnd = caretAtEnd ? pos : 0;
+    autoSizeTextarea(ta);
+  }
+
+  function openLiveAppendEditor() {
+    if (vState.liveEdit) commitLiveBlockEditor(true);
+    const reader = $('vault-reader');
+    const appendEl = reader?.querySelector('.vault-live-append');
+    if (!reader || !appendEl) return;
+    const emptyEl = reader.querySelector('.vault-reader-empty');
+    if (emptyEl) emptyEl.remove();
+
+    const blockEl = document.createElement('div');
+    blockEl.className = 'vault-live-block is-editing';
+    const ta = document.createElement('textarea');
+    ta.className = 'vault-live-textarea';
+    ta.setAttribute('aria-label', 'Add Markdown block');
+    ta.placeholder = 'Write Markdown...';
+    ta.spellcheck = true;
+    ta.value = '';
+    blockEl.appendChild(ta);
+    reader.insertBefore(blockEl, appendEl);
+
+    const liveCtx = { start: 0, end: 0, isAppend: true, blockEl, textarea: ta };
+    vState.liveEdit = liveCtx;
+    attachLiveTextareaEvents(ta, liveCtx);
+    ta.focus();
+    autoSizeTextarea(ta);
   }
 
   function handleReaderChange(e) {
@@ -1956,7 +2182,7 @@
       await loadTree({ silent: true });
       if (kind === 'file' && createdPath.toLowerCase().endsWith('.md')) {
         await openNote(createdPath);
-        setMode('edit');
+        setMode('live');
         requestAnimationFrame(() => $('vault-editor')?.focus());
       }
       showVaultToast(kind === 'dir' ? `Folder created: ${createdPath}` : `Note created: ${createdPath}`);
@@ -2352,7 +2578,7 @@
       }
       await loadTree({ silent: true });
       const activeEl = document.activeElement;
-      const isTyping = activeEl && activeEl.id === 'vault-editor';
+      const isTyping = (activeEl && (activeEl.id === 'vault-editor' || activeEl.classList.contains('vault-live-textarea'))) || Boolean(vState.liveEdit);
       if (vState.activePath && vState.activeKind === 'note' && !vState.dirty && !vState.saving && !isTyping) {
         await openNote(vState.activePath, '', { preserveScroll: true, isExternalReload: true });
       }

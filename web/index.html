@@ -622,9 +622,8 @@
                   <span class="vault-save-status" id="vault-save-status" aria-live="polite"></span>
 
                   <div class="vault-mode-switch" role="group" aria-label="Note view mode" id="vault-mode-switch">
-                    <button type="button" class="vault-mode-btn" data-vault-mode="edit" aria-pressed="false">Edit</button>
-                    <button type="button" class="vault-mode-btn" data-vault-mode="split" aria-pressed="false">Split</button>
-                    <button type="button" class="vault-mode-btn is-active" data-vault-mode="reading" aria-pressed="true">Reading</button>
+                    <button type="button" class="vault-mode-btn is-active" data-vault-mode="live" aria-pressed="true" title="Obsidian-style Live Preview (click any block to edit)">Live</button>
+                    <button type="button" class="vault-mode-btn" data-vault-mode="source" aria-pressed="false" title="Raw Markdown source">Source</button>
                   </div>
 
                   <div class="vault-topbar-actions">
@@ -662,8 +661,8 @@
               <!-- Non-Markdown Asset Viewer -->
               <div class="vault-asset-view" id="vault-asset-view" hidden></div>
 
-              <!-- Markdown Editor & Reading Workspace -->
-              <div class="vault-note-container" id="vault-note-container" data-mode="reading" hidden>
+              <!-- Markdown Live Preview & Source Workspace -->
+              <div class="vault-note-container" id="vault-note-container" data-mode="live" hidden>
                 <div class="vault-edit-pane" id="vault-edit-pane">
                   <div class="vault-editor-wrap">
                     <label for="vault-editor" class="visually-hidden">Note Markdown editor</label>

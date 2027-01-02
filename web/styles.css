@@ -4216,20 +4216,58 @@ body.is-vault-view .page-main {
   overflow: hidden;
 }
 
-.vault-note-container[data-mode="edit"] .vault-reading-pane {
+.vault-note-container[data-mode="source"] .vault-reading-pane {
   display: none;
 }
 
-.vault-note-container[data-mode="reading"] .vault-edit-pane {
+.vault-note-container[data-mode="live"] .vault-edit-pane {
   display: none;
 }
 
-.vault-note-container[data-mode="split"] {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+/* Live Preview inline block editing */
+.vault-live-block {
+  border-radius: var(--radius-sm);
+  transition: background 90ms ease;
+  cursor: text;
 }
 
-.vault-note-container[data-mode="split"] .vault-edit-pane {
-  border-inline-end: 1px solid var(--border);
+.vault-live-block:hover:not(.is-editing) {
+  background: color-mix(in srgb, var(--hover) 55%, transparent);
+}
+
+.vault-live-block.is-editing {
+  background: var(--subtle);
+  padding: 6px 10px;
+  margin-block: 4px;
+  border-inline-start: 2px solid var(--accent);
+}
+
+.vault-live-textarea {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 0;
+  border: none;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.92rem;
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.vault-live-append {
+  min-height: 140px;
+  cursor: text;
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .vault-live-textarea {
+    font-size: 16px;
+  }
 }
 
 .vault-edit-pane {
