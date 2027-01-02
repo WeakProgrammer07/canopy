@@ -13,15 +13,19 @@ OBSIDIAN_REPO_URL=""
 PORT="8080"
 OCR_BACKEND="llamacpp" # llamacpp | ollama | none
 OCR_PORT="8081"
+SKIP_WHISPER="false"
 SKIP_TAILSCALE="false"
 SKIP_BUILD="false"
-AUTO_YES="false"
 
 HF_BASE="https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main"
 MODEL_NAME="Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf"
 MODEL_SHA256="d02fe9b69ad8cadbbd228e387667af66612c44bed29ffc8eb1e7caf9ac486c12"
 MMPROJ_NAME="mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf"
 MMPROJ_SHA256="980c9b2f78c04e6cff93d277ada09e768394f112d75db3b4e9dea8a69f9fb904"
+
+WHISPER_MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
+WHISPER_MODEL_NAME="ggml-base.en.bin"
+WHISPER_MODEL_SHA256="a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
 
 usage() {
   cat <<'EOF'
@@ -34,9 +38,10 @@ Options:
   --port <N>               Canopy HTTP port (default: 8080)
   --ocr <mode>             Handwriting OCR backend: llamacpp | ollama | none (default: llamacpp)
   --ocr-port <N>           llama-server port (default: 8081)
+  --skip-whisper           Skip whisper.cpp dictation setup (whisper-cli + base.en)
   --skip-tailscale         Skip Tailscale install and `tailscale serve`
   --skip-build             Skip rebuilding ./canopy if it already exists
-  --yes                    Non-interactive defaults (skip prompts)
+  --yes                    Non-interactive defaults (accepted for compatibility)
   -h, --help               Show this help
 EOF
 }
@@ -52,9 +57,10 @@ while [ $# -gt 0 ]; do
     --port)          PORT="$2"; shift 2 ;;
     --ocr)           OCR_BACKEND="$2"; shift 2 ;;
     --ocr-port)      OCR_PORT="$2"; shift 2 ;;
+    --skip-whisper)   SKIP_WHISPER="true"; shift ;;
     --skip-tailscale) SKIP_TAILSCALE="true"; shift ;;
     --skip-build)    SKIP_BUILD="true"; shift ;;
-    --yes)           AUTO_YES="true"; shift ;;
+    --yes)           shift ;;
     -h|--help)       usage; exit 0 ;;
     *) warn "Unknown option: $1"; usage; exit 1 ;;
   esac
@@ -87,10 +93,10 @@ log "Installing system dependencies"
 if command -v apt-get >/dev/null 2>&1; then
   sudo apt-get update -y
   sudo apt-get install -y \
-    git curl ca-certificates jq pkg-config \
+    git curl ca-certificates jq pkg-config ffmpeg \
     build-essential cmake clang lld
 else
-  warn "apt-get not found; ensure git, curl, jq, cmake, clang, and lld are installed."
+  warn "apt-get not found; ensure git, curl, jq, ffmpeg, cmake, clang, and lld are installed."
 fi
 
 # ---------------------------------------------------------------------------
@@ -189,6 +195,7 @@ if [ ! -f "$CFG_FILE" ]; then
   "daily_notes_folder": "Daily"
 }
 EOF
+  chmod 600 "$CFG_FILE"
 fi
 
 if [ -d "$OBSIDIAN_DIR" ]; then
@@ -292,6 +299,36 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 5b. Local Whisper dictation (whisper.cpp + ggml-base.en.bin)
+# ---------------------------------------------------------------------------
+MODEL_DIR="$HOME/.config/canopy/models"
+mkdir -p "$MODEL_DIR"
+if [ "$SKIP_WHISPER" != "true" ]; then
+  WHISPER_BIN="$(command -v whisper-cli || true)"
+  if [ -z "$WHISPER_BIN" ]; then
+    log "Building whisper-cli (CPU/NEON) from ggml-org/whisper.cpp"
+    WHISPER_SRC="$HOME/.local/src/whisper.cpp"
+    mkdir -p "$HOME/.local/src" "$HOME/.local/bin"
+    if [ ! -d "$WHISPER_SRC/.git" ]; then
+      git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git "$WHISPER_SRC"
+    else
+      git -C "$WHISPER_SRC" pull --ff-only || true
+    fi
+    cmake -S "$WHISPER_SRC" -B "$WHISPER_SRC/build" \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_SHARED_LIBS=OFF \
+      -DWHISPER_BUILD_TESTS=OFF \
+      -DWHISPER_BUILD_EXAMPLES=ON
+    cmake --build "$WHISPER_SRC/build" --target whisper-cli -j "$(nproc)"
+    cp "$WHISPER_SRC/build/bin/whisper-cli" "$HOME/.local/bin/whisper-cli"
+    WHISPER_BIN="$HOME/.local/bin/whisper-cli"
+  fi
+  download_resumable "$WHISPER_MODEL_URL" "$MODEL_DIR/$WHISPER_MODEL_NAME" "$WHISPER_MODEL_SHA256"
+else
+  log "Skipping Whisper dictation setup (--skip-whisper)"
+fi
+
+# ---------------------------------------------------------------------------
 # 6. Canopy systemd --user service + lingering (24/7 after reboot)
 # ---------------------------------------------------------------------------
 log "Writing $UNIT_DIR/canopy.service"
@@ -357,8 +394,8 @@ fi
 # ---------------------------------------------------------------------------
 sleep 2
 log "Verifying services"
-if curl -fsS "http://127.0.0.1:$PORT/api/config" >/dev/null 2>&1; then
-  echo "  Canopy:    OK (http://127.0.0.1:$PORT)"
+if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+  echo "  Canopy:    OK (http://127.0.0.1:$PORT/api/health)"
 else
   warn "Canopy not responding yet — check: journalctl --user -u canopy -n 40"
 fi
@@ -373,6 +410,16 @@ elif [ "$OCR_BACKEND" = "ollama" ]; then
   echo "  OCR:       Ollama (qwen2.5vl:3b)"
 else
   echo "  OCR:       Skipped"
+fi
+
+if [ "$SKIP_WHISPER" != "true" ]; then
+  if command -v whisper-cli >/dev/null 2>&1 && [ -f "$MODEL_DIR/$WHISPER_MODEL_NAME" ]; then
+    echo "  Whisper:   OK (whisper-cli + $WHISPER_MODEL_NAME)"
+  else
+    warn "Whisper binary or model missing — check ~/.local/bin/whisper-cli and $MODEL_DIR/$WHISPER_MODEL_NAME"
+  fi
+else
+  echo "  Whisper:   Skipped"
 fi
 
 if [ -n "$TAILSCALE_URL" ]; then
@@ -398,5 +445,5 @@ Next steps (optional):
       journalctl --user -u canopy -f
       journalctl --user -u canopy-llamacpp -f
   - Update Canopy later:
-      cd "$CANOPY_DIR" && git pull && ./run.sh --rebuild && systemctl --user restart canopy
+      cd "$CANOPY_DIR" && git pull && BLOOD_CPU=generic blood build -o canopy && systemctl --user restart canopy
 EOF
