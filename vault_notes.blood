@@ -1,0 +1,1059 @@
+namespace canopy
+
+// =========================================================================
+// Obsidian-clone Vault Explorer, Notes, Search, Rename & Asset Serving
+// =========================================================================
+
+priv const VAULT_MAX_DEPTH: u64 = 8u64
+priv const VAULT_MAX_ENTRIES: u64 = 3000u64
+priv const VAULT_MAX_SEARCH_FILE_BYTES: u64 = 262_144u64
+priv const VAULT_MAX_SEARCH_HITS: u64 = 60u64
+priv const VAULT_MAX_IMAGE_BYTES: u64 = 10_485_760u64
+priv const VAULT_MAX_PDF_BYTES: u64 = 26_214_400u64
+
+priv fn vault_skip_dir(name: str) -> bool {
+    name == ".git"
+        || name == ".obsidian"
+        || name == ".trash"
+        || name == ".claude"
+        || name == ".copilot"
+        || name == ".opencode"
+        || name == "node_modules"
+        || name.starts_with(".")
+}
+
+priv fn vault_file_ext_lower(name: str) -> str {
+    let n: u64 = name.len()
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        let b: u8 = name.byte(i)
+        if b == 46u8 {
+            if i + 1u64 < n {
+                return std.text.ascii_lower_str(safe_slice(name, i + 1u64, n))
+            }
+            return ""
+        }
+        if b == 47u8 || b == 92u8 {
+            return ""
+        }
+    }
+    ""
+}
+
+priv fn vault_is_tree_file_ext(ext: str) -> bool {
+    ext == "md"
+        || ext == "png"
+        || ext == "jpg"
+        || ext == "jpeg"
+        || ext == "gif"
+        || ext == "webp"
+        || ext == "pdf"
+}
+
+pub fn vault_asset_content_type(name: str) -> str {
+    match vault_file_ext_lower(name) {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        _ => "",
+    }
+}
+
+priv fn vault_asset_max_bytes(ext: str) -> u64 {
+    if ext == "pdf" { VAULT_MAX_PDF_BYTES } else { VAULT_MAX_IMAGE_BYTES }
+}
+
+priv fn vault_strip_md_ext(path: str) -> str {
+    let lower: str = std.text.ascii_lower_str(path)
+    if lower.ends_with(".md") && path.len() >= 3u64 {
+        safe_slice(path, 0u64, path.len() - 3u64)
+    } else {
+        path.clone()
+    }
+}
+
+priv fn vault_basename_no_ext(rel_path: str) -> str {
+    let parts: Vec<str> = rel_path.replace("\\", "/").split("/")
+    let last: str = if parts.len() > 0u64 { parts[parts.len() - 1u64].clone() } else { rel_path.clone() }
+    vault_strip_md_ext(last)
+}
+
+priv fn vault_basename_with_ext(rel_path: str) -> str {
+    let parts: Vec<str> = rel_path.replace("\\", "/").split("/")
+    if parts.len() > 0u64 { parts[parts.len() - 1u64].clone() } else { rel_path.clone() }
+}
+
+// Validates a safe relative path inside the vault root:
+// no leading '/', no '\', no '..', no ':', no control bytes, no hidden segments.
+pub fn validate_vault_rel_path(raw: str) -> Option<str> {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() || trimmed.len() > 512u64 {
+        return .None
+    }
+    if trimmed.starts_with("/") || trimmed.starts_with("\\") || trimmed.contains("..") {
+        return .None
+    }
+    for i in 0u64..trimmed.len() {
+        let b: u8 = trimmed.byte(i)
+        if b < 32u8 || b == 127u8 || b == 92u8 || b == 58u8 {
+            return .None
+        }
+    }
+    let parts: Vec<str> = trimmed.split("/")
+    if parts.len() == 0u64 {
+        return .None
+    }
+    let clean: Vec<str> = []
+    for i in 0u64..parts.len() {
+        let seg: str = parts[i].trim()
+        if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with(".") {
+            return .None
+        }
+        clean.push(seg)
+    }
+    .Some(std.text.join(clean, "/"))
+}
+
+pub fn validate_vault_md_path(raw: str) -> Option<str> {
+    let .Some(clean) = validate_vault_rel_path(raw) else {
+        return .None
+    }
+    if !std.text.ascii_lower_str(clean).ends_with(".md") {
+        return .None
+    }
+    .Some(clean)
+}
+
+priv fn is_safe_single_segment(name: str) -> bool {
+    if name.is_empty() || name.len() > 160u64 {
+        return false
+    }
+    if name.starts_with(".") || name.contains("..") {
+        return false
+    }
+    for i in 0u64..name.len() {
+        let b: u8 = name.byte(i)
+        if b < 32u8 || b == 127u8 || b == 47u8 || b == 92u8 || b == 58u8 {
+            return false
+        }
+    }
+    true
+}
+
+// Validates a single-segment KaTeX JS/CSS asset filename (for /vendor/katex/{file}).
+pub fn is_safe_katex_asset(name: str) -> bool {
+    if !is_safe_single_segment(name) {
+        return false
+    }
+    let ext: str = vault_file_ext_lower(name)
+    ext == "js" || ext == "css"
+}
+
+// Validates a single-segment KaTeX WOFF2 font filename (for /vendor/katex/fonts/{file}).
+pub fn is_safe_katex_font(name: str) -> bool {
+    is_safe_single_segment(name) && vault_file_ext_lower(name) == "woff2"
+}
+
+priv fn vault_cmp_ascii_ci(a: str, b: str) -> Ordering {
+    let la: str = std.text.ascii_lower_str(a)
+    let lb: str = std.text.ascii_lower_str(b)
+    if la < lb {
+        Ordering.Less
+    } else if la > lb {
+        Ordering.Greater
+    } else if a < b {
+        Ordering.Less
+    } else if a > b {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+// =========================================================================
+// Vault Tree Listing
+// =========================================================================
+
+priv fn walk_vault_tree(root: str, rel_prefix: str, mut out: Vec<VaultTreeEntry>, depth: u64) needs { std.sys.Fs } {
+    if depth > VAULT_MAX_DEPTH || out.len() >= VAULT_MAX_ENTRIES {
+        return
+    }
+    let dir_path: str = if rel_prefix.is_empty() { root.clone() } else { std.path.join(root, rel_prefix) }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir_path) catch {
+        std.sys.IoError { .. } => return,
+    }
+    for i in 0u64..entries.len() {
+        if out.len() >= VAULT_MAX_ENTRIES {
+            return
+        }
+        let name: str = entries[i].name.clone()
+        if vault_skip_dir(name) {
+            continue
+        }
+        let rel: str = if rel_prefix.is_empty() { name.clone() } else { "${rel_prefix}/${name}" }
+        match entries[i].kind {
+            std.sys.FileKind.Dir => {
+                out.push(VaultTreeEntry {
+                    path: rel.clone(),
+                    name: name,
+                    kind: "dir",
+                    ext: "",
+                })
+                walk_vault_tree(root, rel, mut out, depth + 1u64)
+            },
+            std.sys.FileKind.File => {
+                let ext: str = vault_file_ext_lower(name)
+                if vault_is_tree_file_ext(ext) {
+                    out.push(VaultTreeEntry {
+                        path: rel,
+                        name: name,
+                        kind: "file",
+                        ext: ext,
+                    })
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+pub fn build_vault_tree(cfg: AppConfig, git_status: GitStatus) -> VaultTreeResponse needs { std.sys.Fs } {
+    let root: str = notes_repo_root(cfg)
+    let entries: Vec<VaultTreeEntry> = []
+    let root_exists: bool = std.sys.Fs.exists(root) catch { std.sys.IoError { .. } => false }
+    if root_exists {
+        walk_vault_tree(root, "", mut entries, 0u64)
+    }
+    entries.sort_by { a, b => vault_cmp_ascii_ci(a.path, b.path) }
+    VaultTreeResponse {
+        repo_name: repo_display_name(root),
+        repo_path: root,
+        using_obsidian_repo: has_obsidian_repo(cfg),
+        entries: move entries,
+        git_status: git_status.clone(),
+    }
+}
+
+// =========================================================================
+// Markdown Headings Extraction (ignoring fenced code blocks)
+// =========================================================================
+
+priv fn vault_heading_slug_base(text: str) -> str {
+    let lower: str = std.text.ascii_lower_str(text.trim())
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(lower.len())
+    let prev_dash: bool = true
+    for i in 0u64..lower.len() {
+        let ch: u8 = lower.byte(i)
+        let is_alnum: bool = (ch >= 97u8 && ch <= 122u8) || (ch >= 48u8 && ch <= 57u8)
+        if is_alnum {
+            out.push_byte(ch)
+            prev_dash = false
+        } else if (ch == 45u8 || ch == 95u8 || ch == 32u8) && !prev_dash {
+            out.push_byte(45u8)
+            prev_dash = true
+        }
+    }
+    let raw: str = out.to_str() ?? ""
+    let end: u64 = raw.len()
+    while end > 0u64 && raw.byte(end - 1u64) == 45u8 {
+        end -= 1u64
+    }
+    let cleaned: str = safe_slice(raw, 0u64, end)
+    if cleaned.is_empty() { "section" } else { cleaned }
+}
+
+pub fn extract_markdown_headings(content: str) -> Vec<VaultHeading> {
+    let headings: Vec<VaultHeading> = []
+    let slug_counts: Map<str, u64> = Map.new()
+    let lines: Vec<str> = content.replace("\r\n", "\n").lines()
+    let in_fence: bool = false
+    let fence_char: u8 = 0u8
+
+    for i in 0u64..lines.len() {
+        let line: str = lines[i].clone()
+        let trimmed: str = line.trim()
+
+        if trimmed.starts_with("```") {
+            if !in_fence {
+                in_fence = true
+                fence_char = 96u8
+            } else if fence_char == 96u8 {
+                in_fence = false
+                fence_char = 0u8
+            }
+            continue
+        }
+        if trimmed.starts_with("~~~") {
+            if !in_fence {
+                in_fence = true
+                fence_char = 126u8
+            } else if fence_char == 126u8 {
+                in_fence = false
+                fence_char = 0u8
+            }
+            continue
+        }
+        if in_fence {
+            continue
+        }
+
+        // Count leading '#' (1..=6) followed by space or tab
+        let n: u64 = line.len()
+        let hashes: u64 = 0u64
+        while hashes < n && hashes < 7u64 && line.byte(hashes) == 35u8 {
+            hashes += 1u64
+        }
+        if hashes >= 1u64 && hashes <= 6u64 && hashes < n {
+            let after: u8 = line.byte(hashes)
+            if after == 32u8 || after == 9u8 {
+                let raw_text: str = safe_slice(line, hashes + 1u64, n).trim()
+                // Strip optional closing ATX hashes preceded by space
+                let end_idx: u64 = raw_text.len()
+                while end_idx > 0u64 && raw_text.byte(end_idx - 1u64) == 35u8 {
+                    end_idx -= 1u64
+                }
+                let final_text: str = if end_idx < raw_text.len() && end_idx > 0u64 && raw_text.byte(end_idx - 1u64) == 32u8 {
+                    safe_slice(raw_text, 0u64, end_idx).trim()
+                } else {
+                    raw_text
+                }
+                if !final_text.is_empty() {
+                    let base_slug: str = vault_heading_slug_base(final_text)
+                    let prev_count: u64 = slug_counts.lookup(base_slug) ?? 0u64
+                    let next_count: u64 = prev_count + 1u64
+                    slug_counts.insert(base_slug.clone(), next_count)
+                    let slug: str = if next_count == 1u64 {
+                        base_slug
+                    } else {
+                        "${base_slug}-${next_count}"
+                    }
+                    headings.push(VaultHeading {
+                        level: hashes,
+                        text: final_text,
+                        slug: slug,
+                    })
+                }
+            }
+        }
+    }
+    headings
+}
+
+// =========================================================================
+// Wikilink Resolution & Backlinks for Arbitrary Vault Notes
+// =========================================================================
+
+priv fn vault_resolve_wikilink(vault_files: Vec<str>, target: str) -> Option<str> {
+    let clean: str = target.trim().replace("\\", "/")
+    if clean.is_empty() {
+        return .None
+    }
+    let target_lower: str = std.text.ascii_lower_str(vault_strip_md_ext(clean))
+
+    // Pass 1: exact relative path match (case-insensitive)
+    for i in 0u64..vault_files.len() {
+        let rel_no_ext: str = vault_strip_md_ext(vault_files[i])
+        if std.text.ascii_lower_str(rel_no_ext) == target_lower {
+            return .Some(vault_files[i].clone())
+        }
+    }
+    // Pass 2: shortest-name basename match
+    let best: Option<str> = .None
+    for i in 0u64..vault_files.len() {
+        let base: str = vault_basename_no_ext(vault_files[i])
+        if std.text.ascii_lower_str(base) == target_lower {
+            match best.clone() {
+                .None => best = .Some(vault_files[i].clone()),
+                .Some(prev) => {
+                    if vault_files[i].len() < prev.len() {
+                        best = .Some(vault_files[i].clone())
+                    }
+                },
+            }
+        }
+    }
+    best
+}
+
+priv fn vault_line_mentions_note(line: str, base_lower: str, rel_no_ext_lower: str) -> bool {
+    let lower_line: str = std.text.ascii_lower_str(line)
+    if !base_lower.is_empty() {
+        if lower_line.contains("[[${base_lower}]]")
+            || lower_line.contains("[[${base_lower}|")
+            || lower_line.contains("[[${base_lower}#") {
+            return true
+        }
+    }
+    if !rel_no_ext_lower.is_empty() && rel_no_ext_lower != base_lower {
+        if lower_line.contains("[[${rel_no_ext_lower}]]")
+            || lower_line.contains("[[${rel_no_ext_lower}|")
+            || lower_line.contains("[[${rel_no_ext_lower}#") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn vault_find_backlinks(idx: NotesIndex, target_rel: str) -> Vec<DailyNoteBacklink> {
+    let out: Vec<DailyNoteBacklink> = []
+    let target_lower: str = std.text.ascii_lower_str(target_rel)
+    let base_lower: str = std.text.ascii_lower_str(vault_basename_no_ext(target_rel))
+    let rel_no_ext_lower: str = std.text.ascii_lower_str(vault_strip_md_ext(target_rel))
+
+    for i in 0u64..idx.link_entries.len() {
+        if out.len() >= 60u64 {
+            break
+        }
+        let rel: str = idx.link_entries[i].rel_path.clone()
+        if std.text.ascii_lower_str(rel) == target_lower {
+            continue
+        }
+        for li in 0u64..idx.link_entries[i].link_lines.len() {
+            let line: str = idx.link_entries[i].link_lines[li].clone()
+            if vault_line_mentions_note(line, base_lower, rel_no_ext_lower) {
+                let short_snip: str = if line.len() > 140u64 {
+                    "${safe_slice(line, 0u64, 140u64)}..."
+                } else {
+                    line
+                }
+                out.push(DailyNoteBacklink {
+                    title: vault_basename_no_ext(rel),
+                    rel_path: rel.clone(),
+                    snippet: short_snip,
+                })
+                break
+            }
+        }
+    }
+    out
+}
+
+pub fn load_vault_note_with_index(cfg: AppConfig, rel_path: str, idx: NotesIndex) -> VaultNoteResponse needs { std.sys.Fs } {
+    let root: str = notes_repo_root(cfg)
+    let full: str = std.path.join(root, rel_path)
+    let name: str = vault_basename_no_ext(rel_path)
+
+    let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(full)
+    let is_file: bool = match st_res {
+        .Ok(st) => st.kind == std.sys.FileKind.File,
+        .Err(_) => false,
+    }
+    if !is_file {
+        return VaultNoteResponse {
+            exists: false,
+            path: rel_path.clone(),
+            name: name,
+        }
+    }
+
+    let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+        std.sys.IoError { .. } => return VaultNoteResponse {
+            exists: false,
+            path: rel_path.clone(),
+            name: name,
+        },
+    }
+    let content: str = std.text.from_utf8_lossy(raw_bytes)
+
+    let raw_links: Vec<DailyNoteLink> = extract_raw_wikilinks(content)
+    let resolved_links: Vec<DailyNoteLink> = []
+    for i in 0u64..raw_links.len() {
+        let item: DailyNoteLink = raw_links[i].clone()
+        match vault_resolve_wikilink(idx.vault_files, item.target) {
+            .Some(found_rel) => {
+                item.rel_path = found_rel
+                item.exists = true
+            },
+            .None => {},
+        }
+        resolved_links.push(move item)
+    }
+
+    let backlinks: Vec<DailyNoteBacklink> = vault_find_backlinks(idx, rel_path)
+    let headings: Vec<VaultHeading> = extract_markdown_headings(content)
+
+    VaultNoteResponse {
+        exists: true,
+        path: rel_path.clone(),
+        name: name,
+        content: content,
+        wikilinks: move resolved_links,
+        backlinks: move backlinks,
+        headings: move headings,
+    }
+}
+
+pub fn save_vault_note_file(cfg: AppConfig, rel_path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root: str = notes_repo_root(cfg)
+    let full: str = std.path.join(root, rel_path)
+    let parent_res: Result<str, std.NotFound> = try std.path.parent(full)
+    if parent_res is .Ok(p) && !p.is_empty() {
+        std.sys.Fs.make_dir_all(p)?
+    }
+    let normalized: str = content.replace("\r\n", "\n")
+    write_text_atomic(full, normalized)?
+}
+
+// =========================================================================
+// Create / Rename (with Wikilink Rewriting) / Delete
+// =========================================================================
+
+pub fn create_vault_entry(cfg: AppConfig, req: VaultCreateEntryRequest) -> (u16, VaultEntryActionResponse) needs { std.sys.Fs } {
+    let kind: str = req.kind.trim()
+    if kind != "file" && kind != "dir" {
+        return (400u16, VaultEntryActionResponse {
+            ok: false,
+            path: req.path.clone(),
+            kind: kind,
+            error: "kind must be 'file' or 'dir'",
+        })
+    }
+    let .Some(base_path) = validate_vault_rel_path(req.path) else {
+        return (400u16, VaultEntryActionResponse {
+            ok: false,
+            path: req.path.clone(),
+            kind: kind,
+            error: "Invalid vault path",
+        })
+    }
+    let final_path: str = if kind == "file" && !std.text.ascii_lower_str(base_path).ends_with(".md") {
+        "${base_path}.md"
+    } else {
+        base_path
+    }
+    let root: str = notes_repo_root(cfg)
+    let full: str = std.path.join(root, final_path)
+    let exists: bool = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+    if exists {
+        return (409u16, VaultEntryActionResponse {
+            ok: false,
+            path: final_path,
+            kind: kind,
+            error: "Path already exists",
+        })
+    }
+
+    if kind == "dir" {
+        let mk: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(full)
+        if mk is .Err(e) {
+            return (500u16, VaultEntryActionResponse {
+                ok: false,
+                path: final_path,
+                kind: kind,
+                error: std.sys.IoKind.message(e.kind),
+            })
+        }
+    } else {
+        let parent_res: Result<str, std.NotFound> = try std.path.parent(full)
+        if parent_res is .Ok(p) && !p.is_empty() {
+            let mk: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(p)
+            if mk is .Err(e) {
+                return (500u16, VaultEntryActionResponse {
+                    ok: false,
+                    path: final_path,
+                    kind: kind,
+                    error: std.sys.IoKind.message(e.kind),
+                })
+            }
+        }
+        let normalized: str = req.content.replace("\r\n", "\n")
+        let wr: Result<(), std.sys.IoError> = try write_text_atomic(full, normalized)
+        if wr is .Err(e) {
+            return (500u16, VaultEntryActionResponse {
+                ok: false,
+                path: final_path,
+                kind: kind,
+                error: std.sys.IoKind.message(e.kind),
+            })
+        }
+    }
+
+    (201u16, VaultEntryActionResponse {
+        ok: true,
+        path: final_path,
+        kind: kind,
+        message: "Created",
+        error: "",
+    })
+}
+
+pub struct WikilinkRewriteSpec {
+    pub old_base: str,
+    pub new_base: str,
+    pub old_rel_no_ext: str,
+    pub new_rel_no_ext: str,
+}
+
+// Rewrites `[[oldBase]]`, `[[oldBase|...]]`, `[[oldBase#...]]`,
+// `[[oldRelNoExt]]`, `[[oldRelNoExt|...]]`, `[[oldRelNoExt#...]]` in `content`.
+// Returns `(new_content, changed)`.
+pub fn rewrite_wikilinks_in_text(content: str, spec: WikilinkRewriteSpec) -> (str, bool) {
+    if !content.contains("[[") {
+        return (content.clone(), false)
+    }
+    let old_base_lower: str = std.text.ascii_lower_str(spec.old_base)
+    let old_rel_lower: str = std.text.ascii_lower_str(spec.old_rel_no_ext)
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(content.len() + 32u64)
+    let n: u64 = content.len()
+    let i: u64 = 0u64
+    let changed: bool = false
+
+    while i < n {
+        if i + 3u64 < n && content.byte(i) == 91u8 && content.byte(i + 1u64) == 91u8 {
+            let j: u64 = i + 2u64
+            let found_end: bool = false
+            while j + 1u64 < n {
+                let b: u8 = content.byte(j)
+                if b == 10u8 || b == 13u8 {
+                    break
+                }
+                if b == 93u8 && content.byte(j + 1u64) == 93u8 {
+                    found_end = true
+                    break
+                }
+                j += 1u64
+            }
+            if found_end && j > i + 2u64 {
+                let inner: str = safe_slice(content, i + 2u64, j)
+                // Split into target and suffix starting at first '#' or '|'
+                let split_idx: u64 = inner.len()
+                for k in 0u64..inner.len() {
+                    let cb: u8 = inner.byte(k)
+                    if cb == 35u8 || cb == 124u8 {
+                        split_idx = k
+                        break
+                    }
+                }
+                let raw_target: str = safe_slice(inner, 0u64, split_idx)
+                let suffix: str = safe_slice(inner, split_idx, inner.len())
+                let trimmed_target: str = raw_target.trim().replace("\\", "/")
+                let target_lower: str = std.text.ascii_lower_str(vault_strip_md_ext(trimmed_target))
+
+                let replacement: Option<str> = if !old_rel_lower.is_empty() && target_lower == old_rel_lower && old_rel_lower != old_base_lower {
+                    .Some(spec.new_rel_no_ext.clone())
+                } else if !old_base_lower.is_empty() && target_lower == old_base_lower {
+                    .Some(spec.new_base.clone())
+                } else if !old_rel_lower.is_empty() && target_lower == old_rel_lower {
+                    .Some(spec.new_rel_no_ext.clone())
+                } else {
+                    .None
+                }
+
+                if replacement is .Some(rep) {
+                    out.push_str("[[")
+                    out.push_str(rep)
+                    out.push_str(suffix)
+                    out.push_str("]]")
+                    changed = true
+                    i = j + 2u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(content.byte(i))
+        i += 1u64
+    }
+
+    if !changed {
+        return (content.clone(), false)
+    }
+    let res: str = out.to_str() ?? content.clone()
+    (res, true)
+}
+
+priv fn collect_all_vault_md_files(root: str, rel_prefix: str, mut out: Vec<str>, depth: u64) needs { std.sys.Fs } {
+    if depth > VAULT_MAX_DEPTH || out.len() >= VAULT_MAX_ENTRIES {
+        return
+    }
+    let dir_path: str = if rel_prefix.is_empty() { root.clone() } else { std.path.join(root, rel_prefix) }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir_path) catch {
+        std.sys.IoError { .. } => return,
+    }
+    for i in 0u64..entries.len() {
+        if out.len() >= VAULT_MAX_ENTRIES {
+            return
+        }
+        let name: str = entries[i].name.clone()
+        if vault_skip_dir(name) {
+            continue
+        }
+        let rel: str = if rel_prefix.is_empty() { name.clone() } else { "${rel_prefix}/${name}" }
+        match entries[i].kind {
+            std.sys.FileKind.Dir => {
+                collect_all_vault_md_files(root, rel, mut out, depth + 1u64)
+            },
+            std.sys.FileKind.File => {
+                if std.text.ascii_lower_str(name).ends_with(".md") {
+                    out.push(rel)
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+pub fn rename_vault_entry(cfg: AppConfig, req: VaultRenameRequest) -> (u16, VaultRenameResponse) needs { std.sys.Fs } {
+    let .Some(old_clean) = validate_vault_rel_path(req.old_path) else {
+        return (400u16, VaultRenameResponse {
+            ok: false,
+            old_path: req.old_path.clone(),
+            new_path: req.new_path.clone(),
+            error: "Invalid old_path",
+        })
+    }
+    let .Some(new_clean) = validate_vault_rel_path(req.new_path) else {
+        return (400u16, VaultRenameResponse {
+            ok: false,
+            old_path: old_clean,
+            new_path: req.new_path.clone(),
+            error: "Invalid new_path",
+        })
+    }
+    if old_clean == new_clean {
+        return (400u16, VaultRenameResponse {
+            ok: false,
+            old_path: old_clean,
+            new_path: new_clean,
+            error: "Source and destination paths are identical",
+        })
+    }
+
+    let root: str = notes_repo_root(cfg)
+    let old_full: str = std.path.join(root, old_clean)
+    let new_full: str = std.path.join(root, new_clean)
+
+    let old_exists: bool = std.sys.Fs.exists(old_full) catch { std.sys.IoError { .. } => false }
+    if !old_exists {
+        return (404u16, VaultRenameResponse {
+            ok: false,
+            old_path: old_clean,
+            new_path: new_clean,
+            error: "Source path not found",
+        })
+    }
+    let new_exists: bool = std.sys.Fs.exists(new_full) catch { std.sys.IoError { .. } => false }
+    if new_exists && std.text.ascii_lower_str(old_clean) != std.text.ascii_lower_str(new_clean) {
+        return (409u16, VaultRenameResponse {
+            ok: false,
+            old_path: old_clean,
+            new_path: new_clean,
+            error: "Destination path already exists",
+        })
+    }
+
+    let parent_res: Result<str, std.NotFound> = try std.path.parent(new_full)
+    if parent_res is .Ok(p) && !p.is_empty() {
+        let mk: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(p)
+        if mk is .Err(e) {
+            return (500u16, VaultRenameResponse {
+                ok: false,
+                old_path: old_clean,
+                new_path: new_clean,
+                error: std.sys.IoKind.message(e.kind),
+            })
+        }
+    }
+
+    let rn: Result<(), std.sys.IoError> = try std.sys.Fs.rename(old_full, new_full)
+    if rn is .Err(e) {
+        return (500u16, VaultRenameResponse {
+            ok: false,
+            old_path: old_clean,
+            new_path: new_clean,
+            error: std.sys.IoKind.message(e.kind),
+        })
+    }
+
+    let updated_files: u64 = 0u64
+    let is_md_rename: bool = std.text.ascii_lower_str(old_clean).ends_with(".md")
+        && std.text.ascii_lower_str(new_clean).ends_with(".md")
+    if req.update_links && is_md_rename {
+        let spec: WikilinkRewriteSpec = WikilinkRewriteSpec {
+            old_base: vault_basename_no_ext(old_clean),
+            new_base: vault_basename_no_ext(new_clean),
+            old_rel_no_ext: vault_strip_md_ext(old_clean),
+            new_rel_no_ext: vault_strip_md_ext(new_clean),
+        }
+
+        let md_files: Vec<str> = []
+        collect_all_vault_md_files(root, "", mut md_files, 0u64)
+        for i in 0u64..md_files.len() {
+            let full: str = std.path.join(root, md_files[i])
+            let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+                std.sys.IoError { .. } => continue,
+            }
+            if raw_bytes.len() > VAULT_MAX_SEARCH_FILE_BYTES {
+                continue
+            }
+            let text: str = std.text.from_utf8_lossy(raw_bytes)
+            let (rewritten, changed): (str, bool) = rewrite_wikilinks_in_text(text, spec)
+            if changed {
+                let wr: Result<(), std.sys.IoError> = try write_text_atomic(full, rewritten)
+                if wr is .Ok(_) {
+                    updated_files += 1u64
+                }
+            }
+        }
+    }
+
+    (200u16, VaultRenameResponse {
+        ok: true,
+        old_path: old_clean,
+        new_path: new_clean,
+        updated_files: updated_files,
+        error: "",
+    })
+}
+
+priv fn remove_dir_recursive_safe(dir_path: str, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if depth > 16u64 {
+        return
+    }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir_path)?
+    for i in 0u64..entries.len() {
+        let child: str = std.path.join(dir_path, entries[i].name)
+        match entries[i].kind {
+            std.sys.FileKind.Dir => remove_dir_recursive_safe(child, depth + 1u64)?,
+            _ => std.sys.Fs.remove(child)?,
+        }
+    }
+    std.sys.Fs.remove(dir_path)?
+}
+
+pub fn delete_vault_entry(cfg: AppConfig, raw_path: str) -> (u16, VaultEntryActionResponse) needs { std.sys.Fs } {
+    let .Some(clean_path) = validate_vault_rel_path(raw_path) else {
+        return (400u16, VaultEntryActionResponse {
+            ok: false,
+            path: raw_path.clone(),
+            error: "Invalid vault path",
+        })
+    }
+    let root: str = notes_repo_root(cfg)
+    let full: str = std.path.join(root, clean_path)
+    let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(full)
+    let .Ok(st) = st_res else {
+        return (404u16, VaultEntryActionResponse {
+            ok: false,
+            path: clean_path,
+            error: "Path not found",
+        })
+    }
+    let kind: str = if st.kind == std.sys.FileKind.Dir { "dir" } else { "file" }
+    let rm_res: Result<(), std.sys.IoError> = if st.kind == std.sys.FileKind.Dir {
+        try remove_dir_recursive_safe(full, 0u64)
+    } else {
+        try std.sys.Fs.remove(full)
+    }
+    if rm_res is .Err(e) {
+        return (500u16, VaultEntryActionResponse {
+            ok: false,
+            path: clean_path,
+            kind: kind,
+            error: std.sys.IoKind.message(e.kind),
+        })
+    }
+    (200u16, VaultEntryActionResponse {
+        ok: true,
+        path: clean_path,
+        kind: kind,
+        message: "Deleted",
+        error: "",
+    })
+}
+
+// =========================================================================
+// Vault Full-Text & Title Search
+// =========================================================================
+
+priv fn truncate_snippet(line: str, max_len: u64) -> str {
+    let trimmed: str = line.trim()
+    if trimmed.len() <= max_len {
+        return trimmed
+    }
+    let keep: u64 = if max_len > 3u64 { max_len - 3u64 } else { max_len }
+    "${safe_slice(trimmed, 0u64, keep)}..."
+}
+
+pub fn search_vault_notes(cfg: AppConfig, raw_query: str) -> VaultSearchResponse needs { std.sys.Fs } {
+    let q: str = raw_query.trim()
+    if q.is_empty() {
+        return VaultSearchResponse { query: "", results: [] }
+    }
+    let q_lower: str = std.text.ascii_lower_str(q)
+    let root: str = notes_repo_root(cfg)
+    let md_files: Vec<str> = []
+    let root_exists: bool = std.sys.Fs.exists(root) catch { std.sys.IoError { .. } => false }
+    if root_exists {
+        collect_all_vault_md_files(root, "", mut md_files, 0u64)
+    }
+    md_files.sort_by { a, b => vault_cmp_ascii_ci(a, b) }
+
+    let results: Vec<VaultSearchHit> = []
+
+    // Pass 1: filename / title matches first
+    for i in 0u64..md_files.len() {
+        if results.len() >= VAULT_MAX_SEARCH_HITS {
+            break
+        }
+        let rel: str = md_files[i].clone()
+        let name: str = vault_basename_no_ext(rel)
+        if std.text.ascii_lower_str(name).contains(q_lower)
+            || std.text.ascii_lower_str(rel).contains(q_lower) {
+            results.push(VaultSearchHit {
+                path: rel.clone(),
+                name: name,
+                match_type: "title",
+                line: 0u64,
+                snippet: truncate_snippet(rel, 160u64),
+            })
+        }
+    }
+
+    // Pass 2: full-text content matches
+    for i in 0u64..md_files.len() {
+        if results.len() >= VAULT_MAX_SEARCH_HITS {
+            break
+        }
+        let rel: str = md_files[i].clone()
+        let full: str = std.path.join(root, rel)
+        let raw_bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        if raw_bytes.len() > VAULT_MAX_SEARCH_FILE_BYTES {
+            continue
+        }
+        let text: str = std.text.from_utf8_lossy(raw_bytes)
+        if !std.text.ascii_lower_str(text).contains(q_lower) {
+            continue
+        }
+        let name: str = vault_basename_no_ext(rel)
+        let lines: Vec<str> = text.replace("\r\n", "\n").lines()
+        let file_hits: u64 = 0u64
+        for li in 0u64..lines.len() {
+            if results.len() >= VAULT_MAX_SEARCH_HITS || file_hits >= 3u64 {
+                break
+            }
+            if std.text.ascii_lower_str(lines[li]).contains(q_lower) {
+                results.push(VaultSearchHit {
+                    path: rel.clone(),
+                    name: name.clone(),
+                    match_type: "content",
+                    line: li + 1u64,
+                    snippet: truncate_snippet(lines[li], 160u64),
+                })
+                file_hits += 1u64
+            }
+        }
+    }
+
+    VaultSearchResponse {
+        query: q,
+        results: move results,
+    }
+}
+
+// =========================================================================
+// Vault Asset Resolution & Serving (Images + PDFs)
+// =========================================================================
+
+priv fn find_shortest_asset_match(
+    root: str,
+    rel_prefix: str,
+    target_lower: str,
+    target_is_path: bool,
+    mut best: Option<str>,
+    depth: u64,
+) needs { std.sys.Fs } {
+    if depth > VAULT_MAX_DEPTH {
+        return
+    }
+    let dir_path: str = if rel_prefix.is_empty() { root.clone() } else { std.path.join(root, rel_prefix) }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir_path) catch {
+        std.sys.IoError { .. } => return,
+    }
+    for i in 0u64..entries.len() {
+        let name: str = entries[i].name.clone()
+        if vault_skip_dir(name) {
+            continue
+        }
+        let rel: str = if rel_prefix.is_empty() { name.clone() } else { "${rel_prefix}/${name}" }
+        match entries[i].kind {
+            std.sys.FileKind.Dir => {
+                find_shortest_asset_match(root, rel, target_lower, target_is_path, mut best, depth + 1u64)
+            },
+            std.sys.FileKind.File => {
+                let rel_lower: str = std.text.ascii_lower_str(rel)
+                let matched: bool = if target_is_path {
+                    rel_lower == target_lower || rel_lower.ends_with("/${target_lower}")
+                } else {
+                    std.text.ascii_lower_str(name) == target_lower
+                }
+                if matched {
+                    match best.clone() {
+                        .None => best = .Some(rel),
+                        .Some(prev) => {
+                            if rel.len() < prev.len() {
+                                best = .Some(rel)
+                            }
+                        },
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+pub fn load_vault_asset(cfg: AppConfig, raw_name: str) -> Option<(Vec<u8>, str)> needs { std.sys.Fs } {
+    let .Some(clean) = validate_vault_rel_path(raw_name) else {
+        return .None
+    }
+    let ctype: str = vault_asset_content_type(clean)
+    if ctype.is_empty() {
+        return .None
+    }
+    let ext: str = vault_file_ext_lower(clean)
+    let max_bytes: u64 = vault_asset_max_bytes(ext)
+    let root: str = notes_repo_root(cfg)
+
+    // 1. Try exact relative path first
+    let resolved_rel: Option<str> = .None
+    let exact_full: str = std.path.join(root, clean)
+    let exact_st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(exact_full)
+    if exact_st is .Ok(st) && st.kind == std.sys.FileKind.File {
+        resolved_rel = .Some(clean.clone())
+    } else {
+        // 2. Fallback to shortest-path match across the vault
+        let target_lower: str = std.text.ascii_lower_str(clean)
+        let target_is_path: bool = clean.contains("/")
+        find_shortest_asset_match(root, "", target_lower, target_is_path, mut resolved_rel, 0u64)
+        // Also try basename match if a nested path wasn't found directly
+        if resolved_rel is .None && target_is_path {
+            let base_lower: str = std.text.ascii_lower_str(vault_basename_with_ext(clean))
+            find_shortest_asset_match(root, "", base_lower, false, mut resolved_rel, 0u64)
+        }
+    }
+
+    let .Some(found_rel) = resolved_rel else {
+        return .None
+    }
+    let full: str = std.path.join(root, found_rel)
+    let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(full)
+    let .Ok(st) = st_res else {
+        return .None
+    }
+    if st.kind != std.sys.FileKind.File || st.len > max_bytes {
+        return .None
+    }
+    let bytes: Vec<u8> = std.sys.Fs.read(full) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if bytes.len() > max_bytes {
+        return .None
+    }
+    .Some((move bytes, ctype))
+}

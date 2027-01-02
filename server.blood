@@ -465,6 +465,32 @@ priv fn serve_static_file(web_dir: str, rel_name: str, content_type: str) -> htt
     }
 }
 
+priv fn serve_vendor_static_file(web_dir: str, rel_name: str, content_type: str) -> http.Response needs { std.sys.Fs } {
+    let full: str = std.path.join(web_dir, rel_name)
+    let res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(full)
+    match res {
+        .Ok(bytes) => {
+            let r: http.Response = http.Response.bytes(200u16, move bytes)
+            let r2: http.Response = r.with_content_type(content_type)
+            r2.with_header("Cache-Control", "public, max-age=86400")
+        },
+        .Err(_) => http.Response.text(404u16, "Vendor asset not found: $rel_name\n"),
+    }
+}
+
+priv fn get_or_build_notes_index(cfg: AppConfig) -> NotesIndex needs { StateStore, std.sys.Fs } {
+    let nroot: str = notes_repo_root(cfg)
+    match StateStore.get_notes_index(nroot) {
+        .Some(cached) => cached,
+        .None => {
+            let rev_before: u64 = StateStore.get_revision()
+            let fresh: NotesIndex = build_notes_index(nroot)
+            StateStore.set_notes_index(fresh.clone(), rev_before)
+            fresh
+        },
+    }
+}
+
 priv fn io_err_response(e: std.sys.IoError) -> http.Response {
     http.Response.error_json(500u16, "io_error", "${std.sys.IoKind.message(e.kind)}: ${e.path}")
 }
@@ -895,6 +921,9 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Get, "/styles.css", 2u32)?
     b.add(http.Method.Get, "/app.js", 3u32)?
     b.add(http.Method.Get, "/favicon.svg", 4u32)?
+    b.add(http.Method.Get, "/obsidian.js", 8u32)?
+    b.add(http.Method.Get, "/vendor/katex/{file}", 6u32)?
+    b.add(http.Method.Get, "/vendor/katex/fonts/{file}", 7u32)?
 
     // Workspace state & config
     b.add(http.Method.Get, "/api/state", 10u32)?
@@ -952,6 +981,16 @@ pub fn register_canopy_routes(mut b: http.RouterBuilder, include_sse: bool) fail
     b.add(http.Method.Get, "/api/gcal/status", 90u32)?
     b.add(http.Method.Post, "/api/gcal/sync", 91u32)?
 
+    // Obsidian-clone Vault explorer & note editor
+    b.add(http.Method.Get, "/api/vault/tree", 100u32)?
+    b.add(http.Method.Get, "/api/vault/note", 101u32)?
+    b.add(http.Method.Put, "/api/vault/note", 102u32)?
+    b.add(http.Method.Post, "/api/vault/entry", 103u32)?
+    b.add(http.Method.Post, "/api/vault/rename", 104u32)?
+    b.add(http.Method.Delete, "/api/vault/entry", 105u32)?
+    b.add(http.Method.Get, "/api/vault/search", 106u32)?
+    b.add(http.Method.Get, "/api/vault/asset", 107u32)?
+
     // Real-time SSE live-sync stream
     if include_sse {
         b.add_stream(http.Method.Get, "/api/events/stream", 70u32)?
@@ -970,6 +1009,26 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
         2u32 => serve_static_file(web_dir, "styles.css", "text/css; charset=utf-8"),
         3u32 => serve_static_file(web_dir, "app.js", "application/javascript; charset=utf-8"),
         4u32 => serve_static_file(web_dir, "favicon.svg", "image/svg+xml"),
+        8u32 => serve_static_file(web_dir, "obsidian.js", "application/javascript; charset=utf-8"),
+        6u32 => {
+            let file: str = url_decode_path_segment(req.param(0u64) ?? "")
+            if !is_safe_katex_asset(file) {
+                return http.Response.text(404u16, "Vendor asset not found\n")
+            }
+            let ctype: str = if std.text.ascii_lower_str(file).ends_with(".css") {
+                "text/css; charset=utf-8"
+            } else {
+                "application/javascript; charset=utf-8"
+            }
+            serve_vendor_static_file(web_dir, "vendor/katex/${file}", ctype)
+        },
+        7u32 => {
+            let file: str = url_decode_path_segment(req.param(0u64) ?? "")
+            if !is_safe_katex_font(file) {
+                return http.Response.text(404u16, "Vendor font not found\n")
+            }
+            serve_vendor_static_file(web_dir, "vendor/katex/fonts/${file}", "font/woff2")
+        },
 
         10u32 => {
             let snap: WorkspaceSnapshot = build_snapshot()
@@ -1480,16 +1539,7 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
         },
         81u32 => {
             let date: str = req.param(0u64) ?? ""
-            let nroot: str = notes_repo_root(cfg)
-            let idx: NotesIndex = match StateStore.get_notes_index(nroot) {
-                .Some(cached) => cached,
-                .None => {
-                    let rev_before: u64 = StateStore.get_revision()
-                    let fresh: NotesIndex = build_notes_index(nroot)
-                    StateStore.set_notes_index(fresh.clone(), rev_before)
-                    fresh
-                },
-            }
+            let idx: NotesIndex = get_or_build_notes_index(cfg)
             try {
                 let note: DailyNote = load_daily_note_with_index(cfg, date, idx)?
                 http.Response.json(200u16, note)
@@ -1619,6 +1669,88 @@ pub fn handle_canopy_request(mut req: http.Request) -> http.Response needs { Sta
             let res: GcalSyncResult = perform_gcal_sync_and_record()
             let code: u16 = if res.ok { 200u16 } else { 400u16 }
             http.Response.json(code, res)
+        },
+
+        // Obsidian-clone Vault explorer & note editor
+        100u32 => {
+            let gstatus: GitStatus = inspect_obsidian_git_status(cfg, StateStore.get_obsidian_sync())
+            let tree: VaultTreeResponse = build_vault_tree(cfg, gstatus)
+            http.Response.json(200u16, tree)
+        },
+        101u32 => {
+            let raw_q: str = std.text.from_utf8_lossy(req.query())
+            let raw_path: str = extract_query_param(raw_q, "path")
+            let .Some(clean_path) = validate_vault_md_path(raw_path) else {
+                return http.Response.error_json(400u16, "bad_path", "Invalid markdown note path")
+            }
+            let idx: NotesIndex = get_or_build_notes_index(cfg)
+            let note: VaultNoteResponse = load_vault_note_with_index(cfg, clean_path, idx)
+            let code: u16 = if note.exists { 200u16 } else { 404u16 }
+            http.Response.json(code, note)
+        },
+        102u32 => {
+            let body: VaultNoteSaveRequest = try { req.json<VaultNoteSaveRequest>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let .Some(clean_path) = validate_vault_md_path(body.path) else {
+                return http.Response.error_json(400u16, "bad_path", "Invalid markdown note path")
+            }
+            let save_res: Result<(), std.sys.IoError> = try save_vault_note_file(cfg, clean_path, body.content)
+            if save_res is .Err(e) {
+                return io_err_response(e)
+            }
+            publish_vault_changed("vault_note_saved")
+            let idx: NotesIndex = get_or_build_notes_index(cfg)
+            let note: VaultNoteResponse = load_vault_note_with_index(cfg, clean_path, idx)
+            http.Response.json(200u16, note)
+        },
+        103u32 => {
+            let body: VaultCreateEntryRequest = try { req.json<VaultCreateEntryRequest>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let (code, res): (u16, VaultEntryActionResponse) = create_vault_entry(cfg, body)
+            if res.ok {
+                publish_vault_changed("vault_entry_created")
+            }
+            http.Response.json(code, res)
+        },
+        104u32 => {
+            let body: VaultRenameRequest = try { req.json<VaultRenameRequest>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let (code, res): (u16, VaultRenameResponse) = rename_vault_entry(cfg, body)
+            if res.ok {
+                publish_vault_changed("vault_entry_renamed")
+            }
+            http.Response.json(code, res)
+        },
+        105u32 => {
+            let raw_q: str = std.text.from_utf8_lossy(req.query())
+            let raw_path: str = extract_query_param(raw_q, "path")
+            let (code, res): (u16, VaultEntryActionResponse) = delete_vault_entry(cfg, raw_path)
+            if res.ok {
+                publish_vault_changed("vault_entry_deleted")
+            }
+            http.Response.json(code, res)
+        },
+        106u32 => {
+            let raw_q: str = std.text.from_utf8_lossy(req.query())
+            let q: str = extract_query_param(raw_q, "q")
+            let res: VaultSearchResponse = search_vault_notes(cfg, q)
+            http.Response.json(200u16, res)
+        },
+        107u32 => {
+            let raw_q: str = std.text.from_utf8_lossy(req.query())
+            let name: str = extract_query_param(raw_q, "name")
+            match load_vault_asset(cfg, name) {
+                .Some((bytes, ctype)) => {
+                    let r: http.Response = http.Response.bytes(200u16, move bytes)
+                    let r2: http.Response = r.with_content_type(ctype)
+                    let r3: http.Response = r2.with_header("Cache-Control", "private, max-age=300")
+                    r3.with_header("X-Content-Type-Options", "nosniff")
+                },
+                .None => http.Response.text(404u16, "Vault asset not found\n"),
+            }
         },
 
         _ => http.Response.error_json(404u16, "not_found", "Unknown route"),

@@ -1362,3 +1362,303 @@ test "daily note backlink index is cached and invalidates on vault changes" {
         }
     }
 }
+
+test "vault path validation, headings extraction, and wikilink rewriting" {
+    // Path validation
+    assert validate_vault_rel_path("Notes/CMPT 225/Lecture 1.md") == .Some("Notes/CMPT 225/Lecture 1.md")
+    assert validate_vault_rel_path("/etc/passwd") is .None
+    assert validate_vault_rel_path("../secret.md") is .None
+    assert validate_vault_rel_path("Notes/../secret.md") is .None
+    assert validate_vault_rel_path(".git/config") is .None
+    assert validate_vault_rel_path("Notes/.obsidian/app.json") is .None
+    assert validate_vault_rel_path("a\\b.md") is .None
+    assert validate_vault_md_path("Notes/Doc.md") == .Some("Notes/Doc.md")
+    assert validate_vault_md_path("Notes/Pic.png") is .None
+
+    // Vendor filename validation
+    assert is_safe_katex_asset("katex.min.js")
+    assert is_safe_katex_asset("katex.min.css")
+    assert !is_safe_katex_asset("katex.woff2")
+    assert is_safe_katex_font("KaTeX_Main-Regular.woff2")
+    assert !is_safe_katex_asset("../app.js")
+    assert !is_safe_katex_asset("sub/katex.min.js")
+
+    // Asset content types
+    assert vault_asset_content_type("diagram.PNG") == "image/png"
+    assert vault_asset_content_type("lec1.pdf") == "application/pdf"
+    assert vault_asset_content_type("evil.svg") == ""
+    assert vault_asset_content_type("page.html") == ""
+
+    // Headings extraction ignores fenced code blocks and deduplicates slugs
+    let md: str = "# Overview\nSome text\n```python\n# Not a heading\n## Also code\n```\n## Details ##\n~~~\n### Tilde code\n~~~\n### Details\n###### Deep Level\n"
+    let headings: Vec<VaultHeading> = extract_markdown_headings(md)
+    assert headings.len() == 4u64
+    assert headings[0u64] == VaultHeading { level: 1u64, text: "Overview", slug: "overview" }
+    assert headings[1u64] == VaultHeading { level: 2u64, text: "Details", slug: "details" }
+    assert headings[2u64] == VaultHeading { level: 3u64, text: "Details", slug: "details-2" }
+    assert headings[3u64] == VaultHeading { level: 6u64, text: "Deep Level", slug: "deep-level" }
+
+    // Wikilink rewriting preserves aliases, headings, and unrelated links
+    let rw_spec: WikilinkRewriteSpec = WikilinkRewriteSpec {
+        old_base: "OldNote",
+        new_base: "NewNote",
+        old_rel_no_ext: "Courses/OldNote",
+        new_rel_no_ext: "Archive/NewNote",
+    }
+    let src: str = "See [[OldNote]], [[OldNote|My Alias]], [[OldNote#Intro]], [[Courses/OldNote|Path Alias]], and [[OtherNote]]."
+    let (rewritten, changed): (str, bool) = rewrite_wikilinks_in_text(src, rw_spec)
+    assert changed
+    assert rewritten == "See [[NewNote]], [[NewNote|My Alias]], [[NewNote#Intro]], [[Archive/NewNote|Path Alias]], and [[OtherNote]]."
+
+    let (unchanged_text, did_change): (str, bool) = rewrite_wikilinks_in_text("Only [[Unrelated]] here.", rw_spec)
+    assert !did_change
+    assert unchanged_text == "Only [[Unrelated]] here."
+}
+
+test "vault HTTP API: tree, note, save, create, rename with wikilinks, delete, search, asset, vendor" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("canopy-vault-api-")?
+        defer { tmp.close() ?? () }
+
+        let repo_dir: str = std.path.join(tmp.path(), "obsidian")
+        let web_dir: str = std.path.join(tmp.path(), "web")
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, "Courses/CMPT 225"))?
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, "EmptyFolder"))?
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, "Attachments/CMPT 225 - Attachments"))?
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, ".git"))?
+        std.sys.Fs.make_dir_all(std.path.join(repo_dir, ".obsidian"))?
+        std.sys.Fs.make_dir_all(std.path.join(web_dir, "vendor/katex/fonts"))?
+
+        // Seed notes, attachments, hidden files, and vendor assets
+        std.sys.write_text(
+            std.path.join(repo_dir, "Courses/CMPT 225/Trees.md"),
+            "# Binary Trees\n\nSee [[Heaps|Heap Notes]] and [[MissingNote]].\n```c\n# not a heading\n```\n## Traversals\n",
+        )?
+        std.sys.write_text(
+            std.path.join(repo_dir, "Courses/CMPT 225/Heaps.md"),
+            "# Heaps\n\nBack-reference to [[Trees#Traversals]] and [[Courses/CMPT 225/Trees|Tree Overview]].\nContains unique keyword: fibonacci_heap.\n",
+        )?
+        std.sys.write_text(std.path.join(repo_dir, ".git/HEAD"), "ref: refs/heads/main\n")?
+        std.sys.write_text(std.path.join(repo_dir, ".obsidian/app.json"), "{}\n")?
+        std.sys.write_text(std.path.join(repo_dir, "Attachments/evil.svg"), "<svg></svg>")?
+
+        // Small valid PNG header bytes + PDF bytes
+        let png_bytes: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+        std.sys.Fs.write(std.path.join(repo_dir, "Attachments/CMPT 225 - Attachments/diagram.png"), png_bytes)?
+        std.sys.write_text(std.path.join(repo_dir, "Attachments/CMPT 225 - Attachments/lec1.pdf"), "%PDF-1.4\n")?
+
+        // Vendor static assets + obsidian.js
+        std.sys.write_text(std.path.join(web_dir, "obsidian.js"), "console.log('obsidian');\n")?
+        std.sys.write_text(std.path.join(web_dir, "vendor/katex/katex.min.js"), "window.katex={};\n")?
+        std.sys.write_text(std.path.join(web_dir, "vendor/katex/katex.min.css"), ".katex{}\n")?
+        let font_bytes: Vec<u8> = [119u8, 79u8, 70u8, 50u8]
+        std.sys.Fs.write(std.path.join(web_dir, "vendor/katex/fonts/KaTeX_Main-Regular.woff2"), font_bytes)?
+
+        let cfg: AppConfig = AppConfig {
+            repo_path: repo_dir.clone(),
+            obsidian_repo_path: repo_dir.clone(),
+            daily_notes_folder: "Daily",
+        }
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState {
+            config_path: std.path.join(tmp.path(), "config.json"),
+            web_dir: web_dir.clone(),
+            config: cfg,
+            sync: SyncRecord {},
+            timer: TimerState {},
+        })
+        defer std.sync.Shared.release_mutex(move shared)
+        let s2: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.share(shared)
+        defer std.sync.Shared.release_mutex(move s2)
+
+        provide { StateStore.Shared(s2), GcalTransport.Live(temp_base_dir()), MockOcrTransport, http.SseHub.Memory(http.SseHubConfig {}), TasksHttpApp, http.Call.Loopback } {
+            // 1. Static vendor + obsidian.js routes
+            let r_obs: http.Response = http.call(http.Method.Get, "/obsidian.js")
+            assert r_obs.status == 200u16
+            assert r_obs.header("Content-Type") == .Some("application/javascript; charset=utf-8")
+
+            let r_kjs: http.Response = http.call(http.Method.Get, "/vendor/katex/katex.min.js")
+            assert r_kjs.status == 200u16
+            assert r_kjs.header("Content-Type") == .Some("application/javascript; charset=utf-8")
+            assert r_kjs.header("Cache-Control") == .Some("public, max-age=86400")
+
+            let r_kcss: http.Response = http.call(http.Method.Get, "/vendor/katex/katex.min.css")
+            assert r_kcss.status == 200u16
+            assert r_kcss.header("Content-Type") == .Some("text/css; charset=utf-8")
+
+            let r_kfont: http.Response = http.call(http.Method.Get, "/vendor/katex/fonts/KaTeX_Main-Regular.woff2")
+            assert r_kfont.status == 200u16
+            assert r_kfont.header("Content-Type") == .Some("font/woff2")
+            assert r_kfont.header("Cache-Control") == .Some("public, max-age=86400")
+
+            assert http.call(http.Method.Get, "/vendor/katex/..%2F..%2Fobsidian.js").status == 404u16
+            assert http.call(http.Method.Get, "/vendor/katex/fonts/katex.min.js").status == 404u16
+
+            // 2. GET /api/vault/tree
+            let r_tree: http.Response = http.call(http.Method.Get, "/api/vault/tree")
+            assert r_tree.status == 200u16
+            let tree: VaultTreeResponse = std.json.decode<VaultTreeResponse>(r_tree.body.as_bytes().to_str()?)?
+            assert tree.using_obsidian_repo
+            assert tree.repo_name == "obsidian"
+            let has_empty_dir: bool = false
+            let has_trees_md: bool = false
+            let has_pdf: bool = false
+            let has_hidden: bool = false
+            let has_svg: bool = false
+            for i in 0u64..tree.entries.len() {
+                let e: VaultTreeEntry = tree.entries[i].clone()
+                if e.path == "EmptyFolder" && e.kind == "dir" { has_empty_dir = true }
+                if e.path == "Courses/CMPT 225/Trees.md" && e.kind == "file" && e.ext == "md" { has_trees_md = true }
+                if e.path == "Attachments/CMPT 225 - Attachments/lec1.pdf" && e.ext == "pdf" { has_pdf = true }
+                if e.path.starts_with(".git") || e.path.starts_with(".obsidian") { has_hidden = true }
+                if e.ext == "svg" { has_svg = true }
+            }
+            assert has_empty_dir && has_trees_md && has_pdf
+            assert !has_hidden && !has_svg
+
+            // 3. GET /api/vault/note
+            let r_note: http.Response = http.call(http.Method.Get, "/api/vault/note?path=Courses/CMPT%20225/Trees.md")
+            assert r_note.status == 200u16
+            let note: VaultNoteResponse = std.json.decode<VaultNoteResponse>(r_note.body.as_bytes().to_str()?)?
+            assert note.exists
+            assert note.name == "Trees"
+            assert note.headings.len() == 2u64
+            assert note.headings[0u64].text == "Binary Trees"
+            assert note.headings[1u64].text == "Traversals"
+            assert note.wikilinks.len() == 2u64
+            assert note.wikilinks[0u64].exists && note.wikilinks[0u64].rel_path == "Courses/CMPT 225/Heaps.md"
+            assert !note.wikilinks[1u64].exists
+            assert note.backlinks.len() == 1u64
+            assert note.backlinks[0u64].rel_path == "Courses/CMPT 225/Heaps.md"
+
+            assert http.call(http.Method.Get, "/api/vault/note?path=Missing.md").status == 404u16
+            assert http.call(http.Method.Get, "/api/vault/note?path=../secret.md").status == 400u16
+            assert http.call(http.Method.Get, "/api/vault/note?path=Attachments/diagram.png").status == 400u16
+
+            // 4. PUT /api/vault/note (creates parent dirs & returns fresh note)
+            let r_put: http.Response = http.call(
+                http.Method.Put,
+                "/api/vault/note",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultNoteSaveRequest {
+                    path: "Scratch/Ideas.md",
+                    content: "# Ideas\n\nLink to [[Trees]].\n",
+                }),
+            )
+            assert r_put.status == 200u16
+            let saved: VaultNoteResponse = std.json.decode<VaultNoteResponse>(r_put.body.as_bytes().to_str()?)?
+            assert saved.exists && saved.path == "Scratch/Ideas.md"
+            assert saved.headings.len() == 1u64
+            assert saved.wikilinks.len() == 1u64 && saved.wikilinks[0u64].exists
+
+            // 5. POST /api/vault/entry (file + folder + 409 conflict)
+            let r_mkfile: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/entry",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultCreateEntryRequest { path: "Scratch/NewNote", kind: "file", content: "# Hello\n" }),
+            )
+            assert r_mkfile.status == 201u16
+            let mkfile_res: VaultEntryActionResponse = std.json.decode<VaultEntryActionResponse>(r_mkfile.body.as_bytes().to_str()?)?
+            assert mkfile_res.ok && mkfile_res.path == "Scratch/NewNote.md"
+
+            let r_dup: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/entry",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultCreateEntryRequest { path: "Scratch/NewNote.md", kind: "file", content: "" }),
+            )
+            assert r_dup.status == 409u16
+
+            let r_mkdir: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/entry",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultCreateEntryRequest { path: "Scratch/SubDir", kind: "dir" }),
+            )
+            assert r_mkdir.status == 201u16
+
+            // 6. POST /api/vault/rename with automatic [[wikilink]] rewriting
+            let r_ren: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/rename",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultRenameRequest {
+                    old_path: "Courses/CMPT 225/Trees.md",
+                    new_path: "Courses/CMPT 225/BinaryTrees.md",
+                    update_links: true,
+                }),
+            )
+            assert r_ren.status == 200u16
+            let ren_res: VaultRenameResponse = std.json.decode<VaultRenameResponse>(r_ren.body.as_bytes().to_str()?)?
+            assert ren_res.ok
+            assert ren_res.updated_files == 2u64
+
+            let r_heaps: http.Response = http.call(http.Method.Get, "/api/vault/note?path=Courses/CMPT%20225/Heaps.md")
+            let heaps_note: VaultNoteResponse = std.json.decode<VaultNoteResponse>(r_heaps.body.as_bytes().to_str()?)?
+            assert heaps_note.content.contains("[[BinaryTrees#Traversals]]")
+            assert heaps_note.content.contains("[[Courses/CMPT 225/BinaryTrees|Tree Overview]]")
+
+            // Rename error cases: 404 missing source, 409 existing dest
+            let r_ren404: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/rename",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultRenameRequest { old_path: "Nope.md", new_path: "StillNope.md" }),
+            )
+            assert r_ren404.status == 404u16
+            let r_ren409: http.Response = http.call(
+                http.Method.Post,
+                "/api/vault/rename",
+                "Content-Type: application/json\r\n",
+                std.json.encode(VaultRenameRequest { old_path: "Scratch/Ideas.md", new_path: "Scratch/NewNote.md" }),
+            )
+            assert r_ren409.status == 409u16
+
+            // 7. GET /api/vault/search (title match first, then content match)
+            let r_search_title: http.Response = http.call(http.Method.Get, "/api/vault/search?q=BinaryTrees")
+            assert r_search_title.status == 200u16
+            let st_res: VaultSearchResponse = std.json.decode<VaultSearchResponse>(r_search_title.body.as_bytes().to_str()?)?
+            assert st_res.results.len() >= 1u64
+            assert st_res.results[0u64].match_type == "title"
+            assert st_res.results[0u64].path == "Courses/CMPT 225/BinaryTrees.md"
+
+            let r_search_body: http.Response = http.call(http.Method.Get, "/api/vault/search?q=fibonacci_heap")
+            assert r_search_body.status == 200u16
+            let sb_res: VaultSearchResponse = std.json.decode<VaultSearchResponse>(r_search_body.body.as_bytes().to_str()?)?
+            assert sb_res.results.len() == 1u64
+            assert sb_res.results[0u64].match_type == "content"
+            assert sb_res.results[0u64].line == 4u64
+            assert sb_res.results[0u64].snippet.contains("fibonacci_heap")
+
+            // 8. GET /api/vault/asset (shortest-path PNG + PDF + security rejections)
+            let r_png: http.Response = http.call(http.Method.Get, "/api/vault/asset?name=diagram.png")
+            assert r_png.status == 200u16
+            assert r_png.header("Content-Type") == .Some("image/png")
+            assert r_png.header("Cache-Control") == .Some("private, max-age=300")
+            assert r_png.header("X-Content-Type-Options") == .Some("nosniff")
+            assert r_png.body.as_bytes().len() == 8u64
+
+            let r_pdf: http.Response = http.call(http.Method.Get, "/api/vault/asset?name=lec1.pdf")
+            assert r_pdf.status == 200u16
+            assert r_pdf.header("Content-Type") == .Some("application/pdf")
+
+            assert http.call(http.Method.Get, "/api/vault/asset?name=../diagram.png").status == 404u16
+            assert http.call(http.Method.Get, "/api/vault/asset?name=evil.svg").status == 404u16
+            assert http.call(http.Method.Get, "/api/vault/asset?name=Heaps.md").status == 404u16
+            assert http.call(http.Method.Get, "/api/vault/asset?name=.git/HEAD").status == 404u16
+
+            // 9. DELETE /api/vault/entry (file, recursive folder, and safety checks)
+            let r_del_file: http.Response = http.call(http.Method.Delete, "/api/vault/entry?path=Scratch/NewNote.md")
+            assert r_del_file.status == 200u16
+            assert http.call(http.Method.Get, "/api/vault/note?path=Scratch/NewNote.md").status == 404u16
+
+            let r_del_dir: http.Response = http.call(http.Method.Delete, "/api/vault/entry?path=Scratch")
+            assert r_del_dir.status == 200u16
+            assert http.call(http.Method.Get, "/api/vault/note?path=Scratch/Ideas.md").status == 404u16
+
+            assert http.call(http.Method.Delete, "/api/vault/entry?path=").status == 400u16
+            assert http.call(http.Method.Delete, "/api/vault/entry?path=.git").status == 400u16
+            assert http.call(http.Method.Delete, "/api/vault/entry?path=../obsidian").status == 400u16
+        }
+    }
+}

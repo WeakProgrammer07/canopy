@@ -551,6 +551,7 @@ function renderAll() {
   const isWeekly = state.activeView === 'weekly';
   const isTasks = state.activeView === 'tasks';
   const isNotes = state.activeView === 'notes';
+  const isVault = state.activeView === 'vault';
   const isTimer = state.activeView === 'timer';
   const isList = state.activeView.startsWith('list:');
 
@@ -558,8 +559,10 @@ function renderAll() {
   document.getElementById('view-weekly').hidden = !isWeekly;
   document.getElementById('view-tasks').hidden = !isTasks;
   document.getElementById('view-notes').hidden = !isNotes;
+  document.getElementById('view-vault').hidden = !isVault;
   document.getElementById('view-list').hidden = !isList;
   document.getElementById('view-timer').hidden = !isTimer;
+  document.body.classList.toggle('is-vault-view', isVault);
 
   const calGcalBtn = document.getElementById('cal-gcal-sync');
   if (calGcalBtn) {
@@ -580,6 +583,8 @@ function renderAll() {
   } else if (isNotes) {
     renderNotesView();
     if (!state.noteDirty) loadDailyNoteView(state.noteDate, { silent: true });
+  } else if (isVault) {
+    window.CanopyVault?.onActivate?.();
   } else if (isList) {
     renderCustomListView();
   } else if (isTimer) {
@@ -688,6 +693,7 @@ function renderDrawerContents() {
     { key: 'weekly', label: 'Weekly' },
     { key: 'tasks', label: 'Tasks', count: activeCount },
     { key: 'notes', label: 'Notes' },
+    { key: 'vault', label: 'Vault' },
     { key: 'timer', label: 'Timer' },
   ];
   for (const item of primaryItems) {
@@ -800,6 +806,10 @@ function renderTopbar() {
   } else if (state.activeView === 'notes') {
     title = `Notes / ${state.noteDate}`;
     addBtn.hidden = true;
+  } else if (state.activeView === 'vault') {
+    title = 'Vault';
+    addBtn.textContent = 'New note';
+    addBtn.hidden = false;
   } else if (state.activeView === 'timer') {
     title = 'Timer';
     addBtn.hidden = true;
@@ -3444,7 +3454,7 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('btn-mobile-drawer').addEventListener('click', openMobileDrawer);
+  document.getElementById('btn-mobile-drawer')?.addEventListener('click', openMobileDrawer);
   document.getElementById('btn-new-list').addEventListener('click', () => openListDialog(null));
   document.getElementById('btn-open-settings').addEventListener('click', openSettingsDialog);
   document.getElementById('mini-timer-pill').addEventListener('click', () => setActiveView('timer'));
@@ -3458,6 +3468,7 @@ function bindEvents() {
     if (state.activeView === 'calendar') openEventDialog(null, state.selectedDate, 'main');
     else if (state.activeView === 'weekly') openEventDialog(null, state.selectedDate, 'weekly');
     else if (state.activeView === 'tasks') openTaskDialog(null);
+    else if (state.activeView === 'vault') window.CanopyVault?.openNewNoteDialog?.();
     else if (state.activeView.startsWith('list:')) openListDialog(null);
   });
 
@@ -3953,6 +3964,7 @@ function connectLiveStream() {
       return;
     }
     scheduleLiveRefresh();
+    window.CanopyVault?.onVaultChanged?.();
   });
 
   es.addEventListener('timer_sync', (ev) => {

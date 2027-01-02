@@ -15,7 +15,8 @@
   </script>
   <title>Calendar — Canopy</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=20">
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="/styles.css?v=21">
 </head>
 <body>
   <a href="#page-main" class="skip-link visually-hidden">Skip to content</a>
@@ -63,6 +64,12 @@
               <button type="button" class="nav-item" data-nav="notes">
                 <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M6.5 4.5h8l3.5 3.5v11.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19.5v-13.5A1.5 1.5 0 0 1 6.5 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14.5 4.5v3.5H18M8.5 12h7M8.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                 <span class="nav-label">Notes</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-nav="vault">
+                <svg class="nav-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M4.5 6.5A2 2 0 0 1 6.5 4.5h4l2 2h5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.5 12.5h5M9.5 15.5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <span class="nav-label">Vault</span>
               </button>
             </li>
             <li>
@@ -553,29 +560,178 @@
             </aside>
           </div>
         </section>
+
+        <!-- View: Vault (Obsidian-style Markdown Knowledge Base) -->
+        <section id="view-vault" class="view-section vault-section" hidden aria-label="Obsidian Vault">
+          <div class="vault-shell" id="vault-shell">
+            <div class="vault-mobile-backdrop" id="vault-mobile-backdrop" hidden></div>
+
+            <!-- Left Vault Explorer -->
+            <aside class="vault-explorer" id="vault-explorer" aria-label="Vault explorer">
+              <div class="vault-explorer-head">
+                <div class="vault-repo-title">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M4.5 6.5A2 2 0 0 1 6.5 4.5h4l2 2h5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+                  <span id="vault-repo-name" class="vault-repo-name">Vault</span>
+                </div>
+                <div class="vault-explorer-actions">
+                  <button type="button" class="icon-btn vault-icon-sm" id="vault-btn-new-note" aria-label="New note" title="New note">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M14 4.5H7A1.5 1.5 0 0 0 5.5 6v12A1.5 1.5 0 0 0 7 19.5h10a1.5 1.5 0 0 0 1.5-1.5V9L14 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 11v5M9.5 13.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                  </button>
+                  <button type="button" class="icon-btn vault-icon-sm" id="vault-btn-new-folder" aria-label="New folder" title="New folder">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M4.5 7A1.5 1.5 0 0 1 6 5.5h3.8l1.7 1.7H18A1.5 1.5 0 0 1 19.5 8.7v8.8A1.5 1.5 0 0 1 18 19H6a1.5 1.5 0 0 1-1.5-1.5V7Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 10.5v5M9.5 13h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                  </button>
+                  <button type="button" class="icon-btn vault-icon-sm" id="vault-btn-quick-switcher" aria-label="Quick switcher (Cmd+O)" title="Quick switcher (Cmd+O)">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.8 15.8 19.5 19.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                  </button>
+                  <button type="button" class="icon-btn vault-icon-sm vault-mobile-only" id="vault-btn-close-explorer" aria-label="Close explorer">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="vault-explorer-tabs" role="tablist" aria-label="Explorer mode">
+                <button type="button" role="tab" class="vault-subtab is-active" id="vault-tab-files" aria-selected="true" data-vault-explorer-tab="files">Files</button>
+                <button type="button" role="tab" class="vault-subtab" id="vault-tab-search" aria-selected="false" data-vault-explorer-tab="search">Search</button>
+              </div>
+
+              <div class="vault-explorer-body" id="vault-files-panel" role="tabpanel" aria-labelledby="vault-tab-files">
+                <div class="vault-tree" id="vault-tree" role="tree" aria-label="Vault files"></div>
+              </div>
+
+              <div class="vault-explorer-body" id="vault-search-panel" role="tabpanel" aria-labelledby="vault-tab-search" hidden>
+                <div class="vault-search-box">
+                  <label for="vault-search-input" class="visually-hidden">Search vault</label>
+                  <input type="search" id="vault-search-input" class="vault-search-input" placeholder="Search notes and text..." autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                </div>
+                <div class="vault-search-meta" id="vault-search-meta">Type to search across your vault.</div>
+                <div class="vault-search-results" id="vault-search-results"></div>
+              </div>
+            </aside>
+
+            <!-- Center Note Workspace -->
+            <div class="vault-workspace" id="vault-workspace">
+              <div class="vault-topbar">
+                <div class="vault-topbar-left">
+                  <button type="button" class="icon-btn vault-icon-sm" id="vault-btn-toggle-explorer" aria-label="Toggle vault explorer" aria-expanded="true" title="Toggle explorer">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><rect x="3.5" y="4.5" width="17" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 4.5v15" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+                  </button>
+                  <div class="vault-breadcrumb" id="vault-breadcrumb">No note selected</div>
+                </div>
+
+                <div class="vault-topbar-right">
+                  <span class="vault-save-status" id="vault-save-status" aria-live="polite"></span>
+
+                  <div class="vault-mode-switch" role="group" aria-label="Note view mode" id="vault-mode-switch">
+                    <button type="button" class="vault-mode-btn" data-vault-mode="edit" aria-pressed="false">Edit</button>
+                    <button type="button" class="vault-mode-btn" data-vault-mode="split" aria-pressed="false">Split</button>
+                    <button type="button" class="vault-mode-btn is-active" data-vault-mode="reading" aria-pressed="true">Reading</button>
+                  </div>
+
+                  <div class="vault-topbar-actions">
+                    <button type="button" class="quiet-btn vault-btn-xs" id="vault-btn-git-pull" title="Pull Obsidian Git repository">Pull</button>
+                    <button type="button" class="quiet-btn vault-btn-xs" id="vault-btn-git-sync" title="Sync Obsidian Git repository">Sync</button>
+                    <button type="button" class="icon-btn vault-icon-sm" id="vault-btn-rename" aria-label="Rename or move note" title="Rename or move" disabled>
+                      <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M16.5 4.5 19.5 7.5 9 18H6v-3L16.5 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn vault-icon-sm" id="vault-btn-delete" aria-label="Delete note" title="Delete note" disabled>
+                      <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M5.5 7h13M9.5 7V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7M8 7l.7 11.5a1.5 1.5 0 0 0 1.5 1.4h3.6a1.5 1.5 0 0 0 1.5-1.4L16 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn vault-icon-sm" id="vault-btn-toggle-inspector" aria-label="Toggle outline and backlinks" aria-pressed="false" title="Outline &amp; Backlinks">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><rect x="3.5" y="4.5" width="17" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M14.5 4.5v15" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Empty state -->
+              <div class="vault-empty-state" id="vault-empty-state">
+                <div class="vault-empty-card">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28"><path d="M4.5 6.5A2 2 0 0 1 6.5 4.5h4l2 2h5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M9.5 12.5h5M9.5 15.5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  <h2 id="vault-empty-title">Select a note from your vault</h2>
+                  <p id="vault-empty-desc">Browse folders on the left, press <kbd>Cmd+O</kbd> for Quick Switcher, or create a new Markdown note.</p>
+                  <div class="vault-empty-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="vault-empty-new">New note</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="vault-empty-switcher">Quick switcher</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Non-Markdown Asset Viewer -->
+              <div class="vault-asset-view" id="vault-asset-view" hidden></div>
+
+              <!-- Markdown Editor & Reading Workspace -->
+              <div class="vault-note-container" id="vault-note-container" data-mode="reading" hidden>
+                <div class="vault-edit-pane" id="vault-edit-pane">
+                  <div class="vault-editor-wrap">
+                    <label for="vault-editor" class="visually-hidden">Note Markdown editor</label>
+                    <textarea id="vault-editor" class="vault-editor" placeholder="Write Markdown... Type [[ to link a note." spellcheck="true"></textarea>
+                    <div class="vault-wikilink-menu" id="vault-wikilink-menu" role="listbox" aria-label="Link to note" hidden></div>
+                  </div>
+                </div>
+                <div class="vault-reading-pane" id="vault-reading-pane">
+                  <article id="vault-reader" class="vault-reader"></article>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Inspector (Outline, Backlinks, Outgoing Links) -->
+            <aside class="vault-inspector" id="vault-inspector" aria-label="Outline and backlinks" hidden>
+              <div class="vault-inspector-head">
+                <span class="vault-inspector-title">Inspector</span>
+                <button type="button" class="icon-btn vault-icon-sm" id="vault-btn-close-inspector" aria-label="Close inspector">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+              <div class="vault-inspector-body">
+                <section class="vault-inspector-section">
+                  <h2 class="vault-inspector-heading">Outline</h2>
+                  <div class="vault-inspector-list" id="vault-outline-list"></div>
+                </section>
+                <section class="vault-inspector-section">
+                  <div class="vault-inspector-sec-head">
+                    <h2 class="vault-inspector-heading">Backlinks</h2>
+                    <span class="vault-inspector-count" id="vault-backlinks-count">0</span>
+                  </div>
+                  <div class="vault-inspector-list" id="vault-backlinks-list"></div>
+                </section>
+                <section class="vault-inspector-section">
+                  <div class="vault-inspector-sec-head">
+                    <h2 class="vault-inspector-heading">Outgoing links</h2>
+                    <span class="vault-inspector-count" id="vault-outlinks-count">0</span>
+                  </div>
+                  <div class="vault-inspector-list" id="vault-outlinks-list"></div>
+                </section>
+              </div>
+            </aside>
+          </div>
+        </section>
       </main>
 
       <!-- Mobile Bottom Navigation Bar -->
       <nav class="mobile-tabbar" aria-label="Mobile navigation">
         <button type="button" class="tabbar-btn is-active" data-nav="calendar">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 3v3M16 3v3M3.5 9.5h17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 3v3M16 3v3M3.5 9.5h17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <span>Calendar</span>
         </button>
         <button type="button" class="tabbar-btn" data-nav="weekly">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 9.5h17M9 9.5v11M15 9.5v11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><rect x="3.5" y="4.5" width="17" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 9.5h17M9 9.5v11M15 9.5v11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>Weekly</span>
         </button>
         <button type="button" class="tabbar-btn" data-nav="tasks">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Tasks</span>
         </button>
-        <button type="button" class="tabbar-btn" data-nav="timer">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.2V13l2.6 1.6M9.5 3.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-          <span>Timer</span>
+        <button type="button" class="tabbar-btn" data-nav="notes">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><path d="M6.5 4.5h8l3.5 3.5v11.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19.5v-13.5A1.5 1.5 0 0 1 6.5 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14.5 4.5v3.5H18M8.5 12h7M8.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>Notes</span>
         </button>
-        <button type="button" class="tabbar-btn" id="btn-mobile-drawer">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="M4 7h16M4 12h16M4 17h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-          <span>Lists</span>
+        <button type="button" class="tabbar-btn" data-nav="vault">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><path d="M4.5 6.5A2 2 0 0 1 6.5 4.5h4l2 2h5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.5 12.5h5M9.5 15.5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>Vault</span>
+        </button>
+        <button type="button" class="tabbar-btn" data-nav="timer">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.2V13l2.6 1.6M9.5 3.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>Timer</span>
         </button>
       </nav>
     </div>
@@ -1272,6 +1428,101 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app.js?v=20"></script>
+  <!-- Vault Quick Switcher Modal -->
+  <dialog id="vault-switcher-dialog" class="modal vault-switcher-modal" closedby="any" aria-labelledby="vault-switcher-title">
+    <div class="modal-head">
+      <h1 id="vault-switcher-title">Quick switcher</h1>
+      <button type="button" class="icon-btn" data-close-dialog="vault-switcher-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="vault-switcher-body">
+      <div class="vault-switcher-input-wrap">
+        <label for="vault-switcher-input" class="visually-hidden">Find or create a note</label>
+        <input type="search" id="vault-switcher-input" class="vault-switcher-input" placeholder="Find or create a note..." autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" autofocus>
+      </div>
+      <div class="vault-switcher-list" id="vault-switcher-list" role="listbox" aria-label="Matching notes"></div>
+      <div class="vault-switcher-foot">
+        <span>Up/Down to select</span>
+        <span>Enter to open</span>
+        <span>Esc to close</span>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Vault New Note / Folder Modal -->
+  <dialog id="vault-create-dialog" class="modal" closedby="any" aria-labelledby="vault-create-title">
+    <div class="modal-head">
+      <h1 id="vault-create-title">New note</h1>
+      <button type="button" class="icon-btn" data-close-dialog="vault-create-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <form id="vault-create-form" class="modal-form">
+      <input type="hidden" id="vault-create-kind" value="file">
+      <div class="field">
+        <label for="vault-create-path" id="vault-create-label">Note path</label>
+        <span class="hint" id="vault-create-hint">Include folders with / (e.g. Course/Lecture 1.md). The .md extension is added automatically.</span>
+        <input type="text" id="vault-create-path" required autofocus placeholder="Untitled.md" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+      </div>
+      <div class="modal-foot">
+        <div class="modal-foot-right">
+          <button type="button" class="quiet-btn" data-close-dialog="vault-create-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="vault-create-submit">Create</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Vault Rename / Move Modal -->
+  <dialog id="vault-rename-dialog" class="modal" closedby="any" aria-labelledby="vault-rename-title">
+    <div class="modal-head">
+      <h1 id="vault-rename-title">Rename or move</h1>
+      <button type="button" class="icon-btn" data-close-dialog="vault-rename-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <form id="vault-rename-form" class="modal-form">
+      <input type="hidden" id="vault-rename-old-path">
+      <div class="field">
+        <label for="vault-rename-new-path">New path</label>
+        <span class="hint">Change the filename or folder path within the vault.</span>
+        <input type="text" id="vault-rename-new-path" required autofocus autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="vault-rename-update-links" checked>
+        Update [[wikilinks]] across the vault
+      </label>
+      <div class="modal-foot">
+        <div class="modal-foot-right">
+          <button type="button" class="quiet-btn" data-close-dialog="vault-rename-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary">Rename</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Vault Confirm Delete Modal -->
+  <dialog id="vault-delete-dialog" class="modal" closedby="any" aria-labelledby="vault-delete-title">
+    <div class="modal-head">
+      <h1 id="vault-delete-title">Delete from vault?</h1>
+      <button type="button" class="icon-btn" data-close-dialog="vault-delete-dialog" aria-label="Close">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="modal-form">
+      <p id="vault-delete-msg" class="confirm-msg">This will permanently remove this item from your Obsidian vault.</p>
+      <div class="modal-foot">
+        <div class="modal-foot-right">
+          <button type="button" class="quiet-btn" data-close-dialog="vault-delete-dialog" autofocus>Cancel</button>
+          <button type="button" class="btn btn-danger-solid" id="vault-btn-confirm-delete">Delete</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/vendor/katex/katex.min.js" defer></script>
+  <script src="/obsidian.js?v=21" defer></script>
+  <script type="module" src="/app.js?v=21"></script>
 </body>
 </html>

@@ -529,3 +529,95 @@ pub struct AttachmentPruneResponse {
     pub deleted: u64 = 0u64,
     pub error: str = "",
 }
+
+// =========================================================================
+// Obsidian-clone Vault Explorer & Note Editor
+// =========================================================================
+
+@derive(std.Json, Eq)
+pub struct VaultTreeEntry {
+    pub path: str = "",
+    pub name: str = "",
+    pub kind: str = "file",
+    pub ext: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct VaultTreeResponse {
+    pub repo_name: str = "",
+    pub repo_path: str = "",
+    pub using_obsidian_repo: bool = false,
+    pub entries: Vec<VaultTreeEntry> = [],
+    pub git_status: GitStatus = GitStatus {},
+}
+
+@derive(std.Json, Eq)
+pub struct VaultHeading {
+    pub level: u64 = 1u64,
+    pub text: str = "",
+    pub slug: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct VaultNoteResponse {
+    pub exists: bool = false,
+    pub path: str = "",
+    pub name: str = "",
+    pub content: str = "",
+    pub wikilinks: Vec<DailyNoteLink> = [],
+    pub backlinks: Vec<DailyNoteBacklink> = [],
+    pub headings: Vec<VaultHeading> = [],
+}
+
+@derive(std.Json)
+pub struct VaultNoteSaveRequest {
+    pub path: str = "",
+    pub content: str = "",
+}
+
+@derive(std.Json)
+pub struct VaultCreateEntryRequest {
+    pub path: str = "",
+    pub kind: str = "file",
+    pub content: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct VaultEntryActionResponse {
+    pub ok: bool = false,
+    pub path: str = "",
+    pub kind: str = "",
+    pub message: str = "",
+    pub error: str = "",
+}
+
+@derive(std.Json)
+pub struct VaultRenameRequest {
+    pub old_path: str = "",
+    pub new_path: str = "",
+    pub update_links: bool = true,
+}
+
+@derive(std.Json, Eq)
+pub struct VaultRenameResponse {
+    pub ok: bool = false,
+    pub old_path: str = "",
+    pub new_path: str = "",
+    pub updated_files: u64 = 0u64,
+    pub error: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct VaultSearchHit {
+    pub path: str = "",
+    pub name: str = "",
+    pub match_type: str = "content",
+    pub line: u64 = 0u64,
+    pub snippet: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct VaultSearchResponse {
+    pub query: str = "",
+    pub results: Vec<VaultSearchHit> = [],
+}
